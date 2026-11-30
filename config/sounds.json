@@ -1,6 +1,15 @@
 [
-  { "id": "fahhh",   "label": "FAHHH",    "file": "/sounds/fahhh.mp3",   "pack": "classic" },
-  { "id": "yeahhh",  "label": "YEAAHHH",  "file": "/sounds/yeahhh.mp3",  "pack": "classic" },
-  { "id": "aaagggg", "label": "AAAGGGG",  "file": "/sounds/aaagggg.mp3", "pack": "classic" },
-  { "id": "tmkb",    "label": "T.M.K.B. (18+)", "file": "/sounds/tmkb.mp3", "pack": "adult" }
+  { "id": "fahhh",      "label": "FAHHH",              "file": "/sounds/fahhh.mp3",      "pack": "classic" },
+  { "id": "yeahhh",     "label": "YEAAHHH",            "file": "/sounds/yeahhh.mp3",     "pack": "classic" },
+  { "id": "aaagggg",    "label": "AAAAAA",             "file": "/sounds/aaagggg.mp3",    "pack": "classic" },
+  { "id": "sat-crore",  "label": "7 CRORE!",           "file": "/sounds/sat-crore.mp3",  "pack": "classic" },
+  { "id": "ab-tu-gaya", "label": "Ab tu gaya beta",    "file": "/sounds/ab-tu-gaya.mp3", "pack": "classic" },
+  { "id": "khali-beth", "label": "Khali beth beth ke", "file": "/sounds/khali-beth.mp3", "pack": "classic" },
+  { "id": "puneet",     "label": "Puneet!",            "file": "/sounds/puneet.mp3",     "pack": "classic" },
+  { "id": "chaate",     "label": "Itne chaate marunga","file": "/sounds/chaate.mp3",     "pack": "classic" },
+  { "id": "thik-ha",    "label": "Theek hai",          "file": "/sounds/thik-ha.mp3",    "pack": "classic" },
+  { "id": "anime-ahh",  "label": "Anime AHH",          "file": "/sounds/anime-ahh.mp3",  "pack": "classic" },
+  { "id": "cat-laugh",  "label": "Cat laugh",          "file": "/sounds/cat-laugh.mp3",  "pack": "classic" },
+  { "id": "fart",       "label": "Fart",               "file": "/sounds/fart.mp3",       "pack": "classic" },
+  { "id": "tmkb",       "label": "T.M.K.B. (18+)",     "file": "/sounds/tmkb.mp3",       "pack": "adult" }
 ]

@@ -31,9 +31,10 @@ mod tests {
     #[test]
     fn repo_config_parses() {
         let sounds = parse(include_str!("../../../config/sounds.json")).unwrap();
-        assert_eq!(sounds.len(), 4);
+        assert_eq!(sounds.len(), 13);
         assert_eq!(sounds[0].id, "fahhh");
-        assert_eq!(sounds[3].pack, Pack::Adult);
+        assert_eq!(sounds.iter().filter(|s| s.pack == Pack::Adult).count(), 1);
+        assert_eq!(sounds.last().unwrap().id, "tmkb");
     }
 
     #[test]

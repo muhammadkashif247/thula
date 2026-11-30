@@ -3,6 +3,7 @@ import type { RoomView, Settings } from '@thulla/shared-types';
 import { sendMessage } from '../lib/socket';
 import { Badge, Button, input, panel } from './ui';
 import { SoundControls } from './SoundBar';
+import SoundPills from './SoundPills';
 
 const TIMER_OPTIONS = [0, 7, 15, 30, 60];
 const TARGET_OPTIONS = [3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20];
@@ -77,6 +78,14 @@ export default function Lobby({ room }: Props) {
             </li>
           ))}
         </ul>
+      </section>
+
+      <section className={panel} data-testid="sound-board">
+        <h2 className="mb-1 font-semibold">Sound board</h2>
+        <p className="mb-3 text-xs text-emerald-200/70">
+          Tap to hear a sound. Only you hear it; nothing is sent to the table.
+        </p>
+        <SoundPills adultAllowed={room.settings.adultSounds} />
       </section>
 
       <section className={panel}>

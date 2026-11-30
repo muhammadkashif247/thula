@@ -80,7 +80,7 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
   const leadHint = room.leadSuit ? `Lead ${suitSymbol(room.leadSuit)}` : 'You may lead';
 
   return (
-    <div className="flex flex-1 flex-col gap-3">
+    <div className={`flex flex-1 flex-col gap-3 ${myPlayer?.out ? '' : 'pb-[calc(5rem+env(safe-area-inset-bottom))]'}`}>
       <ThullaBanner event={thullaEvent} nameOf={nameOf} />
 
       <div className="flex items-center justify-between text-xs text-emerald-200/80">
@@ -158,22 +158,25 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
             ))}
           </div>
 
-          <div className="sticky bottom-0 flex items-center justify-between gap-3 bg-felt-950/80 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur">
-            <span className="min-w-0 truncate text-sm text-emerald-100/90">
-              {selectedValid
-                ? `Selected ${rankLabel(selectedValid.rank)}${suitSymbol(selectedValid.suit)}`
-                : isMyTurn
-                  ? 'Tap a card, then Play'
-                  : `${hand.length} cards`}
-            </span>
-            <Button
-              variant="primary"
-              disabled={!selectedValid}
-              data-testid="play-button"
-              onClick={() => selectedValid && play(selectedValid)}
-            >
-              Play
-            </Button>
+          {/* Fixed bar; the page reserves matching bottom padding so the hand is never hidden under it. */}
+          <div className="fixed inset-x-0 bottom-0 z-30 bg-felt-950/90 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur">
+            <div className="mx-auto flex h-16 w-full max-w-md items-center justify-between gap-3 px-4">
+              <span className="min-w-0 truncate text-sm text-emerald-100/90">
+                {selectedValid
+                  ? `Selected ${rankLabel(selectedValid.rank)}${suitSymbol(selectedValid.suit)}`
+                  : isMyTurn
+                    ? 'Tap a card, then Play'
+                    : `${hand.length} cards`}
+              </span>
+              <Button
+                variant="primary"
+                disabled={!selectedValid}
+                data-testid="play-button"
+                onClick={() => selectedValid && play(selectedValid)}
+              >
+                Play
+              </Button>
+            </div>
           </div>
         </>
       )}

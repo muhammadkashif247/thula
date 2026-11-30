@@ -159,7 +159,7 @@ async fn rest_endpoints() {
         .json()
         .await
         .unwrap();
-    assert_eq!(sounds.as_array().unwrap().len(), 4);
+    assert_eq!(sounds.as_array().unwrap().len(), 13);
     assert_eq!(sounds[0]["id"], SOUND);
 }
 

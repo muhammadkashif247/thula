@@ -3,6 +3,8 @@ import type { SoundDef } from '@thulla/shared-types';
 const MUTED_KEY = 'thulla.muted';
 const VOLUME_KEY = 'thulla.volume';
 const DEFAULT_VOLUME = 0.8;
+/** Local previews play at this fraction of the normal volume. */
+const PREVIEW_SCALE = 0.35;
 
 let sounds: SoundDef[] = [];
 const elements = new Map<string, HTMLAudioElement>();
@@ -59,16 +61,26 @@ export function setVolume(volume: number): void {
   localStorage.setItem(VOLUME_KEY, String(Math.min(1, Math.max(0, volume))));
 }
 
+/** Sounds a player may pick: adult clips only when adult sounds are on. */
+export function visibleSounds(list: SoundDef[], adultAllowed: boolean): SoundDef[] {
+  return list.filter((s) => s.pack === 'classic' || adultAllowed);
+}
+
 /** Plays a preloaded clip. Clones the element so overlapping plays work. */
-export function playSound(id: string | null | undefined): void {
+export function playSound(id: string | null | undefined, scale = 1): void {
   if (!id || isMuted()) return;
   const base = elements.get(id);
   if (!base) return;
   const el = base.cloneNode() as HTMLAudioElement;
-  el.volume = getVolume();
+  el.volume = Math.min(1, getVolume() * scale);
   el.play().catch(() => {
     /* autoplay blocked before the first user gesture; ignore */
   });
+}
+
+/** Plays a clip quietly on this device only. Nothing is sent to the server. */
+export function previewSound(id: string): void {
+  playSound(id, PREVIEW_SCALE);
 }
 
 /** Browsers block audio until a user gesture; touch each element once on the first gesture. */
