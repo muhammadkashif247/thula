@@ -1,0 +1,144 @@
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { useStore } from '../store';
+import { ThullaSocket } from '../lib/socket';
+import { getGuestId, getSavedName, saveName } from '../lib/identity';
+import { loadSounds } from '../lib/sounds';
+import Lobby from '../components/Lobby';
+import Table from '../components/Table';
+import Results from '../components/Results';
+import NameForm from '../components/NameForm';
+import { panel } from '../components/ui';
+
+const PAGE_FATAL_CODES = new Set(['ROOM_NOT_FOUND', 'ROOM_FULL', 'GAME_IN_PROGRESS']);
+
+export default function RoomPage() {
+  const params = useParams();
+  const code = (params.code ?? '').toUpperCase();
+  const [name, setName] = useState(getSavedName);
+  const [guestId] = useState(getGuestId);
+  const [joinAttempt, setJoinAttempt] = useState(0);
+  const [toastOpen, setToastOpen] = useState(false);
+
+  const room = useStore((s) => s.room);
+  const conn = useStore((s) => s.conn);
+  const hand = useStore((s) => s.hand);
+  const legal = useStore((s) => s.legal);
+  const thullaEvent = useStore((s) => s.thullaEvent);
+  const error = useStore((s) => s.error);
+  const errorSeq = useStore((s) => s.errorSeq);
+
+  useEffect(() => {
+    void loadSounds();
+  }, []);
+
+  useEffect(() => {
+    if (!name) return;
+    const sock = new ThullaSocket({ code, name, guestId });
+    sock.start();
+    return () => {
+      sock.close();
+      useStore.getState().reset();
+    };
+  }, [code, name, guestId, joinAttempt]);
+
+  useEffect(() => {
+    if (!error) return;
+    setToastOpen(true);
+    const t = setTimeout(() => setToastOpen(false), 3500);
+    return () => clearTimeout(t);
+    // errorSeq makes repeated identical errors re-open the toast
+  }, [error, errorSeq]);
+
+  const badName = !room && error?.code === 'BAD_NAME' ? error : null;
+  const fatal = !room && error && PAGE_FATAL_CODES.has(error.code) ? error : null;
+
+  const shell = (children: React.ReactNode) => (
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pb-6 pt-4">
+      <header className="mb-4 flex items-center justify-between gap-2">
+        <Link to="/" className="text-lg font-black tracking-tight">
+          ♠ Thulla
+        </Link>
+        <div className="flex items-center gap-3 text-xs text-emerald-200/80">
+          <span className="flex items-center gap-1.5">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                conn === 'open' ? 'bg-emerald-400' : conn === 'connecting' ? 'bg-amber-300' : 'bg-rose-400'
+              }`}
+            />
+            {conn === 'open' ? 'Live' : conn === 'connecting' ? 'Connecting' : 'Offline'}
+          </span>
+          <span className="font-mono tracking-widest">{code}</span>
+          {room && (
+            <button
+              type="button"
+              className="underline decoration-dotted underline-offset-4 hover:text-amber-200"
+              onClick={() => setName('')}
+            >
+              Change name
+            </button>
+          )}
+        </div>
+      </header>
+
+      {children}
+
+      {error && toastOpen && (
+        <div
+          role="alert"
+          className="fixed inset-x-4 bottom-6 z-40 mx-auto max-w-md rounded-xl bg-rose-600 px-4 py-3 text-sm text-white shadow-xl"
+        >
+          {error.message}
+        </div>
+      )}
+    </div>
+  );
+
+  if (!name || badName) {
+    return shell(
+      <div className="flex flex-1 flex-col items-center justify-center gap-4">
+        <h1 className="text-center text-2xl font-bold">Join room {code}</h1>
+        <NameForm
+          initial={getSavedName()}
+          error={badName?.message ?? null}
+          onSubmit={(n) => {
+            saveName(n);
+            setName(n);
+            setJoinAttempt((k) => k + 1);
+          }}
+        />
+      </div>,
+    );
+  }
+
+  if (!room) {
+    if (fatal) {
+      const message =
+        fatal.code === 'ROOM_NOT_FOUND'
+          ? 'That room does not exist. Check the code or link.'
+          : fatal.code === 'ROOM_FULL'
+            ? 'This room is full (10 players).'
+            : 'A game is already in progress in this room.';
+      return shell(
+        <div className={`${panel} mt-10 space-y-4 text-center`}>
+          <p>{message}</p>
+          <Link to="/" className="inline-block rounded-xl bg-amber-400 px-4 py-2.5 font-semibold text-felt-950">
+            Back home
+          </Link>
+        </div>,
+      );
+    }
+    return shell(<p className="mt-16 text-center text-emerald-200/80">Connecting to room…</p>);
+  }
+
+  let body: React.ReactNode;
+  if (room.status === 'lobby') {
+    body = <Lobby room={room} />;
+  } else if (room.status === 'playing') {
+    body = <Table room={room} hand={hand} legal={legal} thullaEvent={thullaEvent} />;
+  } else {
+    body = <Results room={room} />;
+  }
+
+  return shell(<div className="flex flex-1 flex-col">{body}</div>);
+}
