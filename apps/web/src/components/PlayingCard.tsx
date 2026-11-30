@@ -1,19 +1,30 @@
+import * as deck from '@letele/playing-cards';
 import type { Card } from '@thulla/shared-types';
-import { isRedSuit, rankLabel, suitName, suitSymbol } from '../lib/cards';
+import type { ComponentType, CSSProperties } from 'react';
+import { deckKey, rankLabel, suitName } from '../lib/cards';
 
-export type CardSize = 'sm' | 'md' | 'lg';
+export type CardSize = 'xs' | 'sm' | 'md' | 'lg';
 
 const SIZE: Record<CardSize, string> = {
-  sm: 'w-10 h-14 rounded-md text-[10px]',
-  md: 'w-[52px] h-[74px] rounded-lg text-xs',
-  lg: 'w-16 h-24 rounded-xl text-sm',
+  xs: 'w-5 h-7 rounded-[3px]',
+  sm: 'w-11 h-[3.85rem] rounded-md',
+  md: 'w-[52px] h-[74px] rounded-lg',
+  lg: 'w-16 h-24 rounded-xl',
 };
 
-const CENTRE: Record<CardSize, string> = {
-  sm: 'text-base',
-  md: 'text-xl',
-  lg: 'text-3xl',
-};
+type Svg = ComponentType<{ style?: CSSProperties }>;
+const faces = deck as unknown as Record<string, Svg>;
+const fill: CSSProperties = { width: '100%', height: '100%', display: 'block' };
+
+/** Face-down card (the deck's blue back). */
+export function CardBack({ size = 'sm', className = '' }: { size?: CardSize; className?: string }) {
+  const Back = faces.B1;
+  return (
+    <div className={`shrink-0 overflow-hidden shadow-md shadow-black/50 ring-1 ring-black/30 ${SIZE[size]} ${className}`}>
+      <Back style={fill} />
+    </div>
+  );
+}
 
 interface Props {
   card: Card;
@@ -22,55 +33,40 @@ interface Props {
   disabled?: boolean;
   onClick?: () => void;
   className?: string;
+  style?: CSSProperties;
   testId?: string;
 }
 
-export default function PlayingCard({ card, size = 'md', selected = false, disabled = false, onClick, className = '', testId }: Props) {
-  const red = isRedSuit(card.suit);
-  const rank = rankLabel(card.rank);
-  const symbol = suitSymbol(card.suit);
-
-  const face = (
-    <>
-      <div className="flex flex-col items-start leading-none">
-        <span className="font-bold">{rank}</span>
-        <span>{symbol}</span>
-      </div>
-      <div className={`self-center leading-none ${CENTRE[size]}`} aria-hidden="true">
-        {symbol}
-      </div>
-      <div className="flex rotate-180 flex-col items-start self-end leading-none">
-        <span className="font-bold">{rank}</span>
-        <span>{symbol}</span>
-      </div>
-    </>
-  );
+export default function PlayingCard({ card, size = 'md', selected = false, disabled = false, onClick, className = '', style, testId }: Props) {
+  const Face = faces[deckKey(card)];
+  const label = `${rankLabel(card.rank)} of ${suitName(card.suit)}`;
 
   const classes = [
-    'relative flex shrink-0 select-none flex-col justify-between bg-gradient-to-b from-white to-slate-100 p-1 font-card shadow-md shadow-black/40 ring-1 ring-black/20 transition-transform duration-150',
+    'relative shrink-0 select-none overflow-hidden bg-white shadow-md shadow-black/50 ring-1 ring-black/25 transition-all duration-200 ease-out',
     SIZE[size],
-    red ? 'text-red-600' : 'text-slate-900',
-    selected ? '-translate-y-3 ring-2 ring-amber-400 shadow-lg shadow-amber-400/40' : '',
-    disabled ? 'opacity-40 grayscale-[30%]' : '',
-    onClick && !disabled ? 'cursor-pointer active:scale-95' : '',
+    selected ? '-translate-y-4 scale-105 ring-2 ring-amber-400 shadow-lg shadow-amber-400/50' : '',
+    disabled ? 'brightness-[.55] saturate-50' : '',
+    onClick && !disabled ? 'cursor-pointer hover:-translate-y-1 active:scale-95' : '',
     className,
   ].join(' ');
 
+  const face = <Face style={fill} />;
+
   if (!onClick) {
     return (
-      <div className={classes} aria-label={`${rank} of ${suitName(card.suit)}`} data-testid={testId}>
+      <div className={classes} style={style} role="img" aria-label={label} data-testid={testId}>
         {face}
       </div>
     );
   }
-
   return (
     <button
       type="button"
       className={classes}
+      style={style}
       onClick={onClick}
       disabled={disabled}
-      aria-label={`${rank} of ${suitName(card.suit)}`}
+      aria-label={label}
       aria-pressed={selected}
       data-testid={testId}
       data-selected={selected}

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thulla_engine::{Card, TrickKind};
 
-use crate::view::RoomView;
+use crate::view::{RoomView, TrickPlay};
 
 /// Server -> Client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15,8 +15,39 @@ pub enum ServerMessage {
     TrickResolved(TrickResolved),
     #[serde(rename = "error")]
     Error(ErrorPayload),
+    #[serde(rename = "chat:message")]
+    ChatMessage(ChatMessage),
+    #[serde(rename = "emoji")]
+    Emoji(EmojiSent),
+    #[serde(rename = "sound:played")]
+    SoundPlayed(SoundPlayed),
     #[serde(rename = "pong")]
     Pong,
+}
+
+/// `player_id` is a playerId; `at` is epoch milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub player_id: String,
+    pub text: String,
+    pub at: u64,
+}
+
+/// `player_id` is a playerId.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiSent {
+    pub player_id: String,
+    pub emoji: String,
+}
+
+/// `player_id` is a playerId; `sound_id` is a sound from the room's sounds list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundPlayed {
+    pub player_id: String,
+    pub sound_id: String,
 }
 
 /// Private to one player.
@@ -35,6 +66,8 @@ pub struct TrickResolved {
     pub from_player: Option<String>,
     pub winner: String,
     pub sound_id: Option<String>,
+    /// Every card of the finished trick in play order, so clients can animate the last one too.
+    pub cards: Vec<TrickPlay>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
 // 10-player browser check: five of the ten contexts are 360x780 phones.
-// Verifies the mobile table keeps the trick and hand on the first screen with 9 opponents
-// (the opponents render as a horizontal chip row), then saves a screenshot.
+// Verifies the mobile round table keeps all 10 seats, the trick and the hand on the first screen,
+// then saves a screenshot.
 // Run: NODE_PATH=/opt/npm-tools/node_modules node apps/web/e2e/ten-player-mobile.mjs
 // Expects server on :8080 and web dev server on :5173.
 import { createRequire } from 'node:module';
@@ -55,8 +55,13 @@ async function firstScreenCheck(p) {
   await p.page.evaluate(() => window.scrollTo(0, 0));
   const trick = await p.page.getByTestId('trick-area').boundingBox();
   const hand = await p.page.getByTestId('hand-card').first().boundingBox();
-  const opponents = await p.page.getByTestId('opponents-row').count();
-  return { trick, hand, chipRow: opponents > 0, viewportH: p.viewport.height };
+  const seats = await p.page.getByTestId('seat').evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    }),
+  );
+  return { trick, hand, seats, viewportW: p.viewport.width, viewportH: p.viewport.height };
 }
 
 async function main() {
@@ -110,7 +115,7 @@ async function main() {
       if (iter < 4) continue;
       for (const m of mobiles) {
         const inGame = (await m.page.getByTestId('hand-card').count()) > 0;
-        const trickCards = await m.page.getByTestId('trick-area').locator('span.text-\\[11px\\]').count();
+        const trickCards = await m.page.getByTestId('trick-area').getByTestId('trick-card').count();
         // Skip frames covered by the THULLA! banner so the trick is readable in the shot.
         const banner = await m.page.getByText('THULLA!').isVisible().catch(() => false);
         if (inGame && trickCards >= 2 && !banner) {
@@ -125,7 +130,9 @@ async function main() {
     if (!shot) throw new Error(`no mid-trick state reached on phone after ${iter} iterations`);
 
     const problems = [];
-    if (!shot.chipRow) problems.push('opponents are not in the chip row');
+    if (shot.seats.length !== 10) problems.push(`expected 10 seats, saw ${shot.seats.length}`);
+    const clipped = shot.seats.filter((s) => s.x < 0 || s.x + s.w > shot.viewportW || s.y < 0 || s.y + s.h > shot.viewportH);
+    if (clipped.length) problems.push(`seats off screen: ${JSON.stringify(clipped)}`);
     if (!shot.trick || shot.trick.y < 0 || shot.trick.y + shot.trick.height > shot.viewportH) {
       problems.push(`trick not fully on first screen: ${JSON.stringify(shot.trick)}`);
     }

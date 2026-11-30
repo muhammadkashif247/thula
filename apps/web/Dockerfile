@@ -4,7 +4,7 @@
 
 FROM node:22-alpine AS build
 WORKDIR /repo
-RUN corepack enable && corepack prepare pnpm --activate
+RUN corepack enable && corepack prepare pnpm@11.29.0 --activate
 
 # Install dependencies first (cached unless manifests/lockfile change).
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./

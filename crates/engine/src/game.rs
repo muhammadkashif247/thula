@@ -65,6 +65,8 @@ pub enum EngineError {
     MustLeadAceOfSpades,
     #[error("round is over")]
     RoundOver,
+    #[error("cards can only be taken by the leader before a trick")]
+    CannotTakeNow,
 }
 
 /// One round of Thulla.
@@ -87,6 +89,8 @@ pub struct Game {
     first_trick: bool,
     round_over: bool,
     bhabhi: Option<usize>,
+    /// Per seat: the thulla player whose off-suit play earned this seat a take against them.
+    take_credit: Vec<Option<usize>>,
 }
 
 impl Game {
@@ -135,6 +139,7 @@ impl Game {
             first_trick: true,
             round_over: false,
             bhabhi: None,
+            take_credit: vec![None; n],
         })
     }
 
@@ -171,6 +176,7 @@ impl Game {
             first_trick,
             round_over: false,
             bhabhi: None,
+            take_credit: vec![None; n],
         }
     }
 
@@ -273,7 +279,12 @@ impl Game {
                 outcome.round_over = true;
                 return Ok(outcome);
             }
-            Some(self.take_trick_into_hand(power, TrickKind::Thulla, Some(seat)))
+            let result = self.take_trick_into_hand(power, TrickKind::Thulla, Some(seat));
+            // The thulla player is the power holder's next active seat: the power holder earns a take.
+            if self.next_active(power) == seat {
+                self.take_credit[power] = Some(seat);
+            }
+            Some(result)
         } else if self.trick.len() == self.trick_start_active {
             let power = self.power_holder();
             let kind = if self.first_trick {
@@ -293,6 +304,64 @@ impl Game {
         let winner = result.winner;
         outcome.trick = Some(result);
         self.settle(winner, &mut outcome);
+        Ok(outcome)
+    }
+
+    /// Seat whose cards `seat` may take right now: the next active player, if `seat` holds
+    /// a take credit against them. Only on your own turn, never during the opening trick.
+    pub fn take_target(&self, seat: usize) -> Option<usize> {
+        if self.round_over || self.first_trick || self.turn != Some(seat) {
+            return None;
+        }
+        let target = self.next_active(seat);
+        let credited = self.take_credit[seat]? == target;
+        let played = self.trick.iter().any(|&(s, _)| s == target);
+        (target != seat && credited && !self.out[target] && !played).then_some(target)
+    }
+
+    /// Clears `seat`'s take credit (used when its take request is denied).
+    pub fn forfeit_take(&mut self, seat: usize) {
+        self.take_credit[seat] = None;
+    }
+
+    /// "Take cards": the turn player takes the next active player's whole hand; that player
+    /// gets away. It is still the taker's turn. If only the taker is left, they are the Bhabhi.
+    /// Uses up the taker's credit.
+    pub fn take_cards(&mut self, seat: usize) -> Result<PlayOutcome, EngineError> {
+        if self.round_over {
+            return Err(EngineError::RoundOver);
+        }
+        if self.turn != Some(seat) {
+            return Err(EngineError::NotYourTurn);
+        }
+        let target = self.take_target(seat).ok_or(EngineError::CannotTakeNow)?;
+        self.take_credit[seat] = None;
+        let cards = std::mem::take(&mut self.hands[target]);
+        self.hands[seat].extend(cards);
+        self.hands[seat].sort();
+        self.out[target] = true;
+        self.finish.push(target);
+        let mut outcome = PlayOutcome {
+            trick: None,
+            got_away: vec![target],
+            drew_from_waste: None,
+            round_over: false,
+        };
+        let active = self.out.iter().filter(|o| !**o).count();
+        if active <= 1 {
+            self.out[seat] = true;
+            self.finish.push(seat);
+            self.bhabhi = Some(seat);
+            self.round_over = true;
+            self.turn = None;
+            outcome.round_over = true;
+        } else if self.trick.is_empty() {
+            self.trick_start_active = active;
+        } else {
+            // They left mid-trick before playing (take_target forbids a target who already
+            // played): one fewer card ends a clean trick.
+            self.trick_start_active -= 1;
+        }
         Ok(outcome)
     }
 

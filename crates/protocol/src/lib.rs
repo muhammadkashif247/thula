@@ -6,11 +6,15 @@ mod rest;
 mod server;
 mod view;
 
-pub use client::{ClientMessage, GamePlay, RoomJoin, RoomKick, RoomSettings};
+pub use client::{
+    ChatSend, ClientMessage, EmojiSend, GamePlay, RoomJoin, RoomKick, RoomSettings, SoundPlay, TakeAnswer,
+};
 pub use rest::{CreateRoomResponse, Pack, RoomExistsResponse, SoundDef};
-pub use server::{ErrorCode, ErrorPayload, HandUpdate, ServerMessage, TrickResolved};
+pub use server::{
+    ChatMessage, EmojiSent, ErrorCode, ErrorPayload, HandUpdate, ServerMessage, SoundPlayed, TrickResolved,
+};
 pub use thulla_engine::{Card, Settings, Suit, TrickKind};
-pub use view::{LastRound, PlayerView, RoomStatus, RoomView, TrickPlay};
+pub use view::{LastRound, PlayerView, RoomStatus, RoomView, TakeRequestView, TrickPlay};
 
 #[cfg(test)]
 mod tests {
@@ -64,7 +68,7 @@ mod tests {
         let missing = parse(json!({"type": "game:play", "payload": {"card": card}}));
         let null = parse(json!({"type": "game:play", "payload": {"card": card, "soundId": null}}));
         let set =
-            parse(json!({"type": "game:play", "payload": {"card": card, "soundId": "fahhh"}}));
+            parse(json!({"type": "game:play", "payload": {"card": card, "soundId": "fahhh", "cards": []}}));
         let expected_card = Card {
             suit: Suit::S,
             rank: 14,
@@ -133,12 +137,13 @@ mod tests {
             from_player: Some("p1".into()),
             winner: "p2".into(),
             sound_id: Some("fahhh".into()),
+            cards: vec![],
         });
         assert_eq!(
             serde_json::to_value(&msg).unwrap(),
             json!({
                 "type": "trick:resolved",
-                "payload": {"kind": "thulla", "fromPlayer": "p1", "winner": "p2", "soundId": "fahhh"}
+                "payload": {"kind": "thulla", "fromPlayer": "p1", "winner": "p2", "soundId": "fahhh", "cards": []}
             })
         );
         let first = ServerMessage::TrickResolved(TrickResolved {
@@ -146,6 +151,7 @@ mod tests {
             from_player: None,
             winner: "p2".into(),
             sound_id: None,
+            cards: vec![],
         });
         let v = serde_json::to_value(&first).unwrap();
         assert_eq!(v["payload"]["kind"], "firstTrick");
@@ -202,7 +208,9 @@ mod tests {
                 "wasteCount": 12,
                 "isFirstTrick": false,
                 "lastRound": {"finishOrder": ["p2", "p1"], "bhabhiId": "p1", "penalties": {"p2": 0, "p1": 3}},
-                "winnerId": null
+                "winnerId": null,
+                "takeRequest": {"from": "p1", "to": "p2"},
+                "canTakeFrom": null
             }
         });
         let parsed: ServerMessage = serde_json::from_value(sample.clone()).unwrap();

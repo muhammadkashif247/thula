@@ -7,8 +7,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use rand::Rng;
 use thulla_engine::{Card, EngineError, Game, Settings, TrickKind};
 use thulla_protocol::{
-    ErrorCode, ErrorPayload, HandUpdate, LastRound, Pack, PlayerView, RoomStatus, RoomView,
-    ServerMessage, SoundDef, TrickPlay, TrickResolved,
+    ChatMessage, EmojiSent, ErrorCode, ErrorPayload, HandUpdate, LastRound, Pack, PlayerView, RoomStatus,
+    RoomView, ServerMessage, SoundDef, SoundPlayed, TakeRequestView, TrickPlay, TrickResolved,
 };
 use tokio::{sync::mpsc::UnboundedSender, time::Instant};
 use uuid::Uuid;
@@ -20,6 +20,15 @@ pub const MAX_TARGET_POINTS: u8 = 50;
 pub const ALLOWED_TURN_SECONDS: [u8; 5] = [0, 7, 15, 30, 60];
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 6;
+/// The only emoji reactions a player may send.
+pub const EMOJI_REACTIONS: [&str; 12] = [
+    "😂", "🔥", "😡", "👏", "🤣", "😭", "🙏", "💀", "🥳", "👀", "😎", "🤡",
+];
+/// Minimum gap between two chat lines or emoji reactions from one player (shared).
+const CHAT_INTERVAL: Duration = Duration::from_millis(600);
+const EMOJI_INTERVAL: Duration = Duration::from_millis(600);
+/// Minimum gap between two soundboard plays from one player.
+const SOUND_INTERVAL: Duration = Duration::from_millis(2000);
 
 /// A seat-holder. Seat == index in `Room::players`.
 #[derive(Debug)]
@@ -33,6 +42,12 @@ pub struct Player {
     pub total_penalty: u32,
     /// Bumped on every disconnect so stale host-transfer timers are ignored.
     pub disconnect_gen: u64,
+    /// Last accepted chat line (rate limit).
+    pub last_chat: Option<Instant>,
+    /// Last accepted emoji reaction (rate limit, independent of chat).
+    pub last_emoji: Option<Instant>,
+    /// Last accepted soundboard play (rate limit).
+    pub last_sound: Option<Instant>,
 }
 
 /// Identifies whose turn is armed for the auto-play timer.
@@ -61,6 +76,8 @@ pub struct Room {
     pub(crate) timer_gen: u64,
     /// When the room last had zero connected players.
     pub(crate) idle_since: Option<Instant>,
+    /// Pending "take cards" request: (asking seat, asked seat).
+    pub(crate) take_request: Option<(usize, usize)>,
 }
 
 impl Room {
@@ -81,6 +98,7 @@ impl Room {
             turn_deadline: None,
             timer_gen: 0,
             idle_since: Some(Instant::now()),
+            take_request: None,
         }
     }
 
@@ -209,6 +227,9 @@ impl Room {
             sender: Some(tx),
             total_penalty: 0,
             disconnect_gen: 0,
+            last_chat: None,
+            last_emoji: None,
+            last_sound: None,
         });
         if self.host_id.is_empty() {
             self.host_id = guest_id.to_string();
@@ -265,6 +286,65 @@ impl Room {
             }
             None => false,
         }
+    }
+
+    /// Any joined player can chat; the message is broadcast to the room and not stored.
+    /// Lines over the rate limit are dropped silently.
+    pub fn chat(&mut self, guest_id: &str, text: &str) -> Result<(), ErrorPayload> {
+        let seat = self.seat_of(guest_id)?;
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > 200 {
+            return Err(ErrorPayload::new(
+                ErrorCode::BadRequest,
+                "chat must be 1 to 200 characters",
+            ));
+        }
+        if !allow(&mut self.players[seat].last_chat, CHAT_INTERVAL) {
+            return Ok(());
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.broadcast(&ServerMessage::ChatMessage(ChatMessage {
+            player_id: guest_id.to_string(),
+            text: text.to_string(),
+            at,
+        }));
+        Ok(())
+    }
+
+    /// Any joined player can send an emoji from `EMOJI_REACTIONS`, in any room status.
+    /// Over the rate limit it is dropped silently.
+    pub fn emoji(&mut self, guest_id: &str, emoji: &str) -> Result<(), ErrorPayload> {
+        let seat = self.seat_of(guest_id)?;
+        if !EMOJI_REACTIONS.contains(&emoji) {
+            return Err(ErrorPayload::new(ErrorCode::BadRequest, "unsupported emoji"));
+        }
+        if !allow(&mut self.players[seat].last_emoji, EMOJI_INTERVAL) {
+            return Ok(());
+        }
+        self.broadcast(&ServerMessage::Emoji(EmojiSent {
+            player_id: guest_id.to_string(),
+            emoji: emoji.to_string(),
+        }));
+        Ok(())
+    }
+
+    /// Any joined player can play a soundboard clip the room may use (same rule as `play`).
+    /// Over the rate limit it is dropped silently.
+    pub fn play_sound(&mut self, guest_id: &str, sound_id: &str) -> Result<(), ErrorPayload> {
+        let seat = self.seat_of(guest_id)?;
+        if self.accepted_sound(Some(sound_id)).is_none() {
+            return Err(ErrorPayload::new(ErrorCode::BadRequest, "sound not available"));
+        }
+        if !allow(&mut self.players[seat].last_sound, SOUND_INTERVAL) {
+            return Ok(());
+        }
+        self.broadcast(&ServerMessage::SoundPlayed(SoundPlayed {
+            player_id: guest_id.to_string(),
+            sound_id: sound_id.to_string(),
+        }));
+        Ok(())
     }
 
     /// Host-only, not during play.
@@ -348,6 +428,7 @@ impl Room {
             }
         }
         self.last_round = None;
+        self.take_request = None;
         self.game = Some(game);
         self.status = RoomStatus::Playing;
         self.turn_seq += 1;
@@ -389,6 +470,8 @@ impl Room {
             game.play(seat, card).map_err(engine_error)?
         };
         self.turn_seq += 1;
+        // Playing a card withdraws any pending take request.
+        self.take_request = None;
 
         if let Some(trick) = outcome.trick {
             let from_player = trick.from.map(|s| self.players[s].id.clone());
@@ -402,9 +485,62 @@ impl Room {
                 from_player,
                 winner: self.players[trick.winner].id.clone(),
                 sound_id: sound,
+                cards: trick
+                    .cards
+                    .iter()
+                    .map(|&(s, card)| TrickPlay {
+                        player_id: self.players[s].id.clone(),
+                        card,
+                    })
+                    .collect(),
             };
             self.broadcast(&ServerMessage::TrickResolved(event));
         }
+        if outcome.round_over {
+            self.finish_round();
+        }
+        Ok(())
+    }
+
+    /// Seat whose cards `seat` may ask to take now (nothing pending; the engine checks the credit).
+    fn take_target(&self, seat: usize) -> Option<usize> {
+        if self.status != RoomStatus::Playing || self.take_request.is_some() {
+            return None;
+        }
+        self.game.as_ref()?.take_target(seat)
+    }
+
+    pub fn request_take(&mut self, guest_id: &str) -> Result<(), ErrorPayload> {
+        let seat = self.seat_of(guest_id)?;
+        let target = self.take_target(seat).ok_or_else(|| {
+            ErrorPayload::new(ErrorCode::BadRequest, "you can't take cards right now")
+        })?;
+        self.take_request = Some((seat, target));
+        Ok(())
+    }
+
+    pub fn answer_take(&mut self, guest_id: &str, accept: bool) -> Result<(), ErrorPayload> {
+        let seat = self.seat_of(guest_id)?;
+        let Some((from, to)) = self.take_request.filter(|&(_, to)| to == seat) else {
+            return Err(ErrorPayload::new(ErrorCode::BadRequest, "no request to answer"));
+        };
+        self.take_request = None;
+        if !accept {
+            if let Some(game) = self.game.as_mut() {
+                game.forfeit_take(from);
+            }
+            return Ok(());
+        }
+        let game = self
+            .game
+            .as_mut()
+            .ok_or_else(|| ErrorPayload::new(ErrorCode::BadRequest, "no round in progress"))?;
+        if game.take_target(from) != Some(to) {
+            return Err(ErrorPayload::new(ErrorCode::BadRequest, "request expired"));
+        }
+        let outcome = game.take_cards(from).map_err(engine_error)?;
+        // New hand for the leader: give them a fresh turn timer.
+        self.turn_seq += 1;
         if outcome.round_over {
             self.finish_round();
         }
@@ -517,6 +653,14 @@ impl Room {
             is_first_trick: game.is_some_and(Game::is_first_trick),
             last_round: self.last_round.clone(),
             winner_id: self.winner_id.clone(),
+            take_request: self.take_request.map(|(from, to)| TakeRequestView {
+                from: self.players[from].id.clone(),
+                to: self.players[to].id.clone(),
+            }),
+            can_take_from: self
+                .index_of(viewer)
+                .and_then(|s| self.take_target(s))
+                .map(|t| self.players[t].id.clone()),
         }
     }
 
@@ -577,13 +721,25 @@ impl Room {
     }
 }
 
+/// Rate limit: true (and records `now`) if at least `min` passed since `last`.
+fn allow(last: &mut Option<Instant>, min: Duration) -> bool {
+    let now = Instant::now();
+    if last.is_some_and(|t| now.duration_since(t) < min) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 fn engine_error(e: EngineError) -> ErrorPayload {
     let code = match e {
         EngineError::NotYourTurn => ErrorCode::NotYourTurn,
         EngineError::CardNotInHand
         | EngineError::MustFollowSuit
         | EngineError::MustLeadAceOfSpades => ErrorCode::IllegalCard,
-        EngineError::BadPlayerCount | EngineError::RoundOver => ErrorCode::BadRequest,
+        EngineError::BadPlayerCount | EngineError::RoundOver | EngineError::CannotTakeNow => {
+            ErrorCode::BadRequest
+        }
     };
     ErrorPayload::new(code, e.to_string())
 }
@@ -728,6 +884,17 @@ mod tests {
         room.join("g0", "P0", tx, Uuid::new_v4()).unwrap(); // second tab takes over
         assert!(room.mark_disconnected("g0", old).is_none());
         assert!(room.players[0].connected);
+    }
+
+    #[test]
+    fn chat_validation() {
+        let mut room = new_room();
+        join_n(&mut room, 3);
+        assert_eq!(code(room.chat("g0", "   ")), ErrorCode::BadRequest);
+        assert_eq!(code(room.chat("g0", &"x".repeat(201))), ErrorCode::BadRequest);
+        assert_eq!(code(room.chat("nobody", "hi")), ErrorCode::BadRequest);
+        assert!(room.chat("g0", &"😂".repeat(200)).is_ok());
+        assert!(room.chat("g0", "  hi  ").is_ok());
     }
 
     #[test]
@@ -936,5 +1103,100 @@ mod tests {
         assert!(room.is_active_conn("g0", new));
         assert!(!room.is_active_conn("g0", old));
         assert!(!room.is_active_conn("nobody", new));
+    }
+
+    fn c(suit: Suit, rank: u8) -> Card {
+        Card { suit, rank, deck: 0 }
+    }
+
+    fn count_msgs(rx: &mut UnboundedReceiver<ServerMessage>) -> (usize, usize, usize) {
+        let (mut chats, mut emojis, mut sounds) = (0, 0, 0);
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                ServerMessage::ChatMessage(_) => chats += 1,
+                ServerMessage::Emoji(_) => emojis += 1,
+                ServerMessage::SoundPlayed(_) => sounds += 1,
+                _ => {}
+            }
+        }
+        (chats, emojis, sounds)
+    }
+
+    #[test]
+    fn chat_and_emoji_have_independent_rate_limits() {
+        let mut room = new_room();
+        let mut rx = join(&mut room, "g0", "P0").unwrap();
+        join(&mut room, "g1", "P1").unwrap();
+        room.emoji("g0", "😂").unwrap();
+        room.chat("g0", "hi").unwrap(); // chat is not blocked by a recent emoji
+        room.emoji("g0", "🔥").unwrap(); // inside 600 ms of the first emoji: dropped
+        room.chat("g0", "again").unwrap(); // inside 600 ms of the chat: dropped
+        assert_eq!(code(room.emoji("g0", "x")), ErrorCode::BadRequest);
+        assert_eq!(count_msgs(&mut rx), (1, 1, 0));
+    }
+
+    #[test]
+    fn sound_play_is_validated_and_rate_limited() {
+        let mut room = sounds_room();
+        let mut rx = join(&mut room, "g0", "P0").unwrap();
+        join(&mut room, "g1", "P1").unwrap();
+        assert_eq!(code(room.play_sound("g0", "nope")), ErrorCode::BadRequest);
+        assert_eq!(code(room.play_sound("g0", "tmkb")), ErrorCode::BadRequest, "adult pack gated");
+        room.play_sound("g0", "fahhh").unwrap();
+        room.play_sound("g0", "fahhh").unwrap(); // inside 2 s: dropped
+        assert_eq!(count_msgs(&mut rx), (0, 0, 1));
+    }
+
+    #[test]
+    fn take_request_deny_and_accept() {
+        let mut room = new_room();
+        join_n(&mut room, 4);
+        // Seat 0 leads H9; seat 1 plays off-suit S3 (thulla from the next seat), so seat 0
+        // earns a take credit against seat 1. Seat 1 keeps cards so it stays in the round.
+        room.status = RoomStatus::Playing;
+        room.game = Some(Game::from_hands(
+            vec![
+                vec![c(Suit::H, 9), c(Suit::C, 2)],
+                vec![c(Suit::S, 3), c(Suit::D, 7), c(Suit::D, 8)],
+                vec![c(Suit::H, 4), c(Suit::C, 5)],
+                vec![c(Suit::H, 6), c(Suit::C, 8)],
+            ],
+            vec![],
+            &Settings::default(),
+            1,
+            0,
+            false,
+        ));
+        let (t, n) = (0, 1);
+        let (t_id, n_id) = (room.players[t].id.clone(), room.players[n].id.clone());
+        room.play_seat(0, c(Suit::H, 9), None).unwrap();
+        room.play_seat(1, c(Suit::S, 3), None).unwrap();
+        assert_eq!(room.current_turn_seat(), Some(t));
+
+        room.request_take(&t_id).unwrap();
+        assert_eq!(room.take_request, Some((t, n)));
+        assert_eq!(code(room.request_take(&t_id)), ErrorCode::BadRequest, "one pending at a time");
+        assert_eq!(code(room.answer_take(&t_id, true)), ErrorCode::BadRequest);
+
+        // Denied: the credit is forfeited, so asking again fails.
+        room.answer_take(&n_id, false).unwrap();
+        assert_eq!(room.take_request, None);
+        assert_eq!(code(room.request_take(&t_id)), ErrorCode::BadRequest);
+
+        // Earn a new credit: seat 0 leads clubs, seat 1 (no clubs) plays off-suit again.
+        room.play_seat(t, c(Suit::C, 2), None).unwrap();
+        room.play_seat(n, c(Suit::D, 7), None).unwrap();
+        assert_eq!(room.current_turn_seat(), Some(t));
+        let before = room.game.as_ref().unwrap().hand_len(t) + room.game.as_ref().unwrap().hand_len(n);
+
+        room.request_take(&t_id).unwrap();
+        room.answer_take(&n_id, true).unwrap();
+        let g = room.game.as_ref().unwrap();
+        assert!(g.is_out(n));
+        assert_eq!(g.hand_len(n), 0);
+        assert_eq!(g.hand_len(t), before);
+        assert_eq!(room.current_turn_seat(), Some(t));
+        // The credit was used up: no immediate second take.
+        assert_eq!(code(room.request_take(&t_id)), ErrorCode::BadRequest);
     }
 }

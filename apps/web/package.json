@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@letele/playing-cards": "^0.1.0",
     "@thulla/shared-types": "workspace:*",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

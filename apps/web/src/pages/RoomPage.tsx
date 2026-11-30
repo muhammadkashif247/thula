@@ -8,6 +8,8 @@ import Lobby from '../components/Lobby';
 import Table from '../components/Table';
 import Results from '../components/Results';
 import NameForm from '../components/NameForm';
+import ActionDock from '../components/ActionDock';
+import MuteButton from '../components/MuteButton';
 import { panel } from '../components/ui';
 
 const PAGE_FATAL_CODES = new Set(['ROOM_NOT_FOUND', 'ROOM_FULL', 'GAME_IN_PROGRESS']);
@@ -71,6 +73,7 @@ export default function RoomPage() {
             {conn === 'open' ? 'Live' : conn === 'connecting' ? 'Connecting' : 'Offline'}
           </span>
           <span className="font-mono tracking-widest">{code}</span>
+          {room && <MuteButton />}
           {room && (
             <button
               type="button"
@@ -175,5 +178,10 @@ export default function RoomPage() {
     body = <Results room={room} />;
   }
 
-  return shell(<div className="flex flex-1 flex-col">{body}</div>);
+  return shell(
+    <>
+      <div className="flex flex-1 flex-col">{body}</div>
+      <ActionDock />
+    </>,
+  );
 }

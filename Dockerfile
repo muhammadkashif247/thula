@@ -6,7 +6,7 @@
 # --- Stage 1: build the web app ---------------------------------------------
 FROM node:22-alpine AS web
 WORKDIR /repo
-RUN corepack enable && corepack prepare pnpm --activate
+RUN corepack enable && corepack prepare pnpm@11.29.0 --activate
 
 # Dependencies first (cached unless manifests or the lockfile change).
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./

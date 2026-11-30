@@ -1,4 +1,4 @@
-import type { ClientMessage, ErrorCode, ServerMessage } from '@thulla/shared-types';
+import type { ClientMessage, ErrorCode, RoomView, ServerMessage } from '@thulla/shared-types';
 import { useStore } from '../store';
 import { playSound } from './sounds';
 
@@ -25,6 +25,24 @@ function wsUrl(): string {
 }
 
 let current: ThullaSocket | null = null;
+/** Pending round-end cat laugh; cleared when the socket shuts down. */
+let catLaughTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Everyone hears these: a player getting out plays 7 crore, the round's loser gets the cat laugh. */
+function playRoundSounds(prev: RoomView | null, next: RoomView): void {
+  if (!prev || prev.code !== next.code || prev.round !== next.round || prev.status !== 'playing') return;
+  const roundEnded = next.status !== 'playing';
+  const loser = roundEnded ? next.lastRound?.bhabhiId : undefined;
+  const wasOut = new Set(prev.players.filter((p) => p.out).map((p) => p.id));
+  if (next.players.some((p) => p.out && !wasOut.has(p.id) && p.id !== loser)) playSound('sat-crore');
+  if (loser) {
+    if (catLaughTimer !== null) clearTimeout(catLaughTimer);
+    catLaughTimer = setTimeout(() => {
+      catLaughTimer = null;
+      playSound('cat-laugh');
+    }, 1500); // after 7 crore finishes
+  }
+}
 
 /** Sends through the currently active socket. Returns false if not connected. */
 export function sendMessage(msg: ClientMessage): boolean {
@@ -94,10 +112,14 @@ export class ThullaSocket {
       } catch {
         return;
       }
-      if (msg.type === 'room:state') this.joined = true;
+      if (msg.type === 'room:state') {
+        this.joined = true;
+        playRoundSounds(useStore.getState().room, msg.payload);
+      }
       if (msg.type === 'trick:resolved' && msg.payload.kind === 'thulla') {
         playSound(msg.payload.soundId);
       }
+      if (msg.type === 'sound:played') playSound(msg.payload.soundId);
       useStore.getState().applyServerMessage(msg);
       if (msg.type === 'error') {
         const code = msg.payload.code;
@@ -172,6 +194,10 @@ export class ThullaSocket {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (catLaughTimer !== null) {
+      clearTimeout(catLaughTimer);
+      catLaughTimer = null;
     }
     const ws = this.ws;
     this.ws = null;

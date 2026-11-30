@@ -15,8 +15,41 @@ pub enum ClientMessage {
     GamePlay(GamePlay),
     #[serde(rename = "room:kick")]
     RoomKick(RoomKick),
+    /// Leader asks to take the next player's cards before a trick.
+    #[serde(rename = "take:request")]
+    TakeRequest,
+    /// The asked player accepts or denies.
+    #[serde(rename = "take:answer")]
+    TakeAnswer(TakeAnswer),
+    /// In-room chat line (trimmed, 1..=200 chars).
+    #[serde(rename = "chat:send")]
+    ChatSend(ChatSend),
+    /// Emoji reaction from the fixed set (see server `EMOJI_REACTIONS`).
+    #[serde(rename = "emoji:send")]
+    EmojiSend(EmojiSend),
+    /// Play a soundboard clip by id.
+    #[serde(rename = "sound:play")]
+    SoundPlay(SoundPlay),
     #[serde(rename = "ping")]
     Ping,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSend {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiSend {
+    pub emoji: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundPlay {
+    pub sound_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,4 +78,10 @@ pub struct GamePlay {
 #[serde(rename_all = "camelCase")]
 pub struct RoomKick {
     pub player_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeAnswer {
+    pub accept: bool,
 }

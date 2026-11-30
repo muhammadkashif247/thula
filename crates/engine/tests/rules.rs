@@ -448,3 +448,168 @@ fn auto_play_picks_lowest_legal_card() {
     assert_eq!(g.auto_play_card(0), Some(c(Suit::H, 2)));
     assert_eq!(g.auto_play_card(1), None);
 }
+
+/// 4 seats. Seat 2 leads H9 and seat 3 plays S3 off-suit (a thulla from the next active
+/// seat), so seat 2 earns a take credit against seat 3. Seat 2 leads again with turn.
+fn thulla_credit_game() -> Game {
+    let hands = vec![
+        vec![c(Suit::C, 12), c(Suit::H, 4), c(Suit::D, 9)],
+        vec![c(Suit::C, 5), c(Suit::H, 5)],
+        vec![c(Suit::H, 9), c(Suit::C, 2)],
+        vec![c(Suit::S, 3), c(Suit::C, 8), c(Suit::D, 3)],
+    ];
+    let mut g = Game::from_hands(hands, vec![], &default_settings(), 1, 2, false);
+    g.play(2, c(Suit::H, 9)).unwrap();
+    let out = g.play(3, c(Suit::S, 3)).unwrap();
+    assert_eq!(out.trick.unwrap().kind, TrickKind::Thulla);
+    assert_eq!(g.current_turn(), Some(2));
+    g
+}
+
+#[test]
+fn take_needs_a_credit() {
+    let hands = vec![
+        vec![c(Suit::H, 5), c(Suit::C, 2)],
+        vec![c(Suit::H, 7), c(Suit::C, 3)],
+        vec![c(Suit::H, 9), c(Suit::C, 4)],
+    ];
+    let mut g = Game::from_hands(hands, vec![], &default_settings(), 1, 0, false);
+    assert_eq!(g.take_target(0), None, "no credit yet");
+    assert_eq!(g.take_cards(0), Err(EngineError::CannotTakeNow));
+}
+
+#[test]
+fn credit_from_a_player_who_is_not_next_does_nothing() {
+    // Seat 0 leads H9, seat 1 follows, seat 2 plays off-suit S3. Seat 2 is not seat 0's next
+    // active player (seat 1 is), so seat 0 earns no credit.
+    let hands = vec![
+        vec![c(Suit::H, 9), c(Suit::C, 2)],
+        vec![c(Suit::H, 4), c(Suit::D, 5)],
+        vec![c(Suit::S, 3), c(Suit::D, 7)],
+        vec![c(Suit::H, 6), c(Suit::C, 8)],
+    ];
+    let mut g = Game::from_hands(hands, vec![], &default_settings(), 1, 0, false);
+    g.play(0, c(Suit::H, 9)).unwrap();
+    g.play(1, c(Suit::H, 4)).unwrap();
+    let out = g.play(2, c(Suit::S, 3)).unwrap();
+    assert_eq!(out.trick.unwrap().winner, 0);
+    assert_eq!(g.current_turn(), Some(0));
+    assert_eq!(g.take_target(0), None);
+}
+
+#[test]
+fn take_cards_moves_next_hand_and_giver_gets_away() {
+    let mut g = thulla_credit_game();
+    assert_eq!(g.take_target(2), Some(3));
+    let out = g.take_cards(2).unwrap();
+    assert_eq!(out.got_away, vec![3]);
+    assert!(g.is_out(3));
+    assert_eq!(g.hand_len(3), 0);
+    assert_eq!(g.hand_len(2), 5);
+    assert_eq!(g.current_turn(), Some(2), "taker still leads");
+    assert_eq!(g.finish_order(), &[3]);
+    assert!(!g.is_round_over());
+}
+
+#[test]
+fn take_credit_is_consumed_by_a_take() {
+    let mut g = thulla_credit_game();
+    g.take_cards(2).unwrap();
+    assert_eq!(g.take_target(2), None);
+    assert_eq!(g.take_cards(2), Err(EngineError::CannotTakeNow));
+}
+
+#[test]
+fn forfeit_clears_the_credit() {
+    let mut g = thulla_credit_game();
+    assert_eq!(g.take_target(2), Some(3));
+    g.forfeit_take(2);
+    assert_eq!(g.take_target(2), None);
+    assert_eq!(g.take_cards(2), Err(EngineError::CannotTakeNow));
+}
+
+#[test]
+fn take_cards_not_allowed_on_opening_or_off_turn() {
+    let hands = vec![vec![c(Suit::S, 14), c(Suit::H, 3)], vec![c(Suit::S, 2)], vec![c(Suit::S, 3)]];
+    let mut g = Game::from_hands(hands, vec![], &default_settings(), 1, 0, true);
+    assert_eq!(g.take_cards(0), Err(EngineError::CannotTakeNow), "opening trick");
+    assert_eq!(g.take_cards(1), Err(EngineError::NotYourTurn));
+}
+
+#[test]
+fn take_cards_mid_trick_shrinks_the_trick() {
+    // Seat 2 holds a credit against seat 3. Seat 0 leads a clean heart trick, then seat 2 is on
+    // turn mid-trick and takes seat 3's last card; a clean trick then needs only 3 cards.
+    let mut g = thulla_credit_game();
+    g.play(2, c(Suit::C, 2)).unwrap();
+    g.play(3, c(Suit::C, 8)).unwrap();
+    g.play(0, c(Suit::C, 12)).unwrap();
+    g.play(1, c(Suit::C, 5)).unwrap();
+    assert_eq!(g.current_turn(), Some(0), "queen of clubs wins the trick");
+    g.play(0, c(Suit::H, 4)).unwrap();
+    g.play(1, c(Suit::H, 5)).unwrap();
+    assert_eq!(g.current_turn(), Some(2));
+    assert_eq!(g.take_target(2), Some(3), "mid-trick, on own turn");
+    g.take_cards(2).unwrap();
+    assert_eq!(g.current_turn(), Some(2), "still the taker's turn");
+    assert_eq!(g.hand_len(2), 3);
+    let out = g.play(2, c(Suit::H, 9)).unwrap();
+    let trick = out.trick.expect("trick resolves with 3 cards");
+    assert_eq!(trick.kind, TrickKind::Clean);
+    assert_eq!(trick.winner, 2);
+}
+
+#[test]
+fn take_target_refused_once_target_has_played_in_trick() {
+    // Seat 2 (C) earns a credit against seat 0 (A): A plays off-suit on C's heart lead.
+    // A then wins a diamond trick (B's off-suit thulla gives A the credit against B) and leads.
+    // On C's turn A has already played this trick, so C may not take A's hand.
+    let hands = vec![
+        vec![c(Suit::S, 3), c(Suit::D, 9)],
+        vec![c(Suit::H, 4), c(Suit::C, 5), c(Suit::H, 7)],
+        vec![c(Suit::H, 9), c(Suit::C, 2), c(Suit::D, 5)],
+    ];
+    let mut g = Game::from_hands(hands, vec![], &default_settings(), 1, 2, false);
+    g.play(2, c(Suit::H, 9)).unwrap();
+    let out = g.play(0, c(Suit::S, 3)).unwrap();
+    assert_eq!(out.trick.unwrap().kind, TrickKind::Thulla);
+    assert_eq!(g.current_turn(), Some(2));
+    assert_eq!(g.take_target(2), Some(0), "credit against seat 0 is earned");
+
+    g.play(2, c(Suit::D, 5)).unwrap();
+    g.play(0, c(Suit::D, 9)).unwrap();
+    let out = g.play(1, c(Suit::H, 4)).unwrap();
+    assert_eq!(out.trick.unwrap().kind, TrickKind::Thulla);
+    assert_eq!(g.current_turn(), Some(0));
+
+    g.play(0, c(Suit::H, 4)).unwrap();
+    g.play(1, c(Suit::H, 7)).unwrap();
+    assert_eq!(g.current_turn(), Some(2));
+    assert_eq!(g.take_target(2), None, "A already played in this trick");
+    assert_eq!(g.take_cards(2), Err(EngineError::CannotTakeNow));
+}
+
+#[test]
+fn take_cards_leaving_one_player_makes_taker_bhabhi() {
+    // Seats 0,1,2 active. Seat 0 takes a credit from seat 1 (off-suit S3). Seat 2 then empties
+    // on a clean trick led by seat 0, leaving seats 0 and 1. Seat 0 takes seat 1's last card.
+    let hands = vec![
+        vec![c(Suit::H, 9), c(Suit::D, 12), c(Suit::C, 2)],
+        vec![c(Suit::S, 3), c(Suit::D, 7), c(Suit::S, 6)],
+        vec![c(Suit::D, 4)],
+    ];
+    let mut g = Game::from_hands(hands, vec![], &default_settings(), 1, 0, false);
+    g.play(0, c(Suit::H, 9)).unwrap();
+    g.play(1, c(Suit::S, 3)).unwrap();
+    g.play(0, c(Suit::D, 12)).unwrap();
+    g.play(1, c(Suit::D, 7)).unwrap();
+    let out = g.play(2, c(Suit::D, 4)).unwrap();
+    assert!(g.is_out(2), "seat 2 emptied on a clean trick");
+    assert!(out.trick.is_some());
+    assert_eq!(g.current_turn(), Some(0));
+
+    let out = g.take_cards(0).unwrap();
+    assert!(out.round_over);
+    assert_eq!(g.bhabhi(), Some(0));
+    assert_eq!(g.finish_order(), &[2, 1, 0]);
+}

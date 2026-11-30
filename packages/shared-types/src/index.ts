@@ -71,6 +71,15 @@ export interface RoomView {
   lastRound: LastRound | null;
   /** set when gameOver: lowest total */
   winnerId: string | null;
+  /** pending "take cards" request (playerIds) */
+  takeRequest: TakeRequestView | null;
+  /** playerId whose cards the viewing player may ask to take now */
+  canTakeFrom: string | null;
+}
+
+export interface TakeRequestView {
+  from: string;
+  to: string;
 }
 
 export interface RoundResult {
@@ -78,6 +87,8 @@ export interface RoundResult {
   fromPlayer: string | null;
   winner: string;
   soundId: string | null;
+  /** every card of the finished trick, in play order */
+  cards: TrickPlay[];
 }
 
 export type ErrorCode =
@@ -98,6 +109,13 @@ export interface ErrorPayload {
   message: string;
 }
 
+/** In-room chat line. `playerId` is the sender; `at` is epoch ms. */
+export interface ChatMessage {
+  playerId: string;
+  text: string;
+  at: number;
+}
+
 /** Client -> Server. Every message is { type, payload }. */
 export type ClientMessage =
   | { type: 'room:join'; payload: { code: string; name: string; guestId: string } }
@@ -105,6 +123,11 @@ export type ClientMessage =
   | { type: 'game:start'; payload?: undefined }
   | { type: 'game:play'; payload: { card: Card; soundId?: string | null } }
   | { type: 'room:kick'; payload: { playerId: string } }
+  | { type: 'take:request'; payload?: undefined }
+  | { type: 'take:answer'; payload: { accept: boolean } }
+  | { type: 'chat:send'; payload: { text: string } }
+  | { type: 'emoji:send'; payload: { emoji: string } }
+  | { type: 'sound:play'; payload: { soundId: string } }
   | { type: 'ping'; payload?: undefined };
 
 /** Server -> Client. Every message is { type, payload }. */
@@ -113,6 +136,9 @@ export type ServerMessage =
   | { type: 'hand:update'; payload: { hand: Card[]; legal: Card[] } }
   | { type: 'trick:resolved'; payload: RoundResult }
   | { type: 'error'; payload: ErrorPayload }
+  | { type: 'chat:message'; payload: ChatMessage }
+  | { type: 'emoji'; payload: { playerId: string; emoji: string } }
+  | { type: 'sound:played'; payload: { playerId: string; soundId: string } }
   | { type: 'pong'; payload?: undefined };
 
 /** Section 6: config/sounds.json entry, served by GET /api/sounds */

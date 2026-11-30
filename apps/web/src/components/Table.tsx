@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { Card, PlayerView, RoomView } from '@thulla/shared-types';
+import { useEffect, useState } from 'react';
+import type { Card, RoomView } from '@thulla/shared-types';
 import { cardKey, isAboutToThulla, rankLabel, sameCard, suitSymbol } from '../lib/cards';
 import { sendMessage } from '../lib/socket';
+import { getMySound, getSounds, setMySound, visibleSounds } from '../lib/sounds';
 import { useNow } from '../hooks/useNow';
 import type { ThullaEvent } from '../store';
 import PlayingCard from './PlayingCard';
 import SoundBar from './SoundBar';
 import ThullaBanner from './ThullaBanner';
-import { Badge, Button, panel } from './ui';
+import RoundTable from './RoundTable';
+import TakePrompt from './TakePrompt';
+import TakeButton from './TakeButton';
+import { Button, panel } from './ui';
 
 interface Props {
   room: RoomView;
@@ -19,18 +23,7 @@ interface Props {
 export default function Table({ room, hand, legal, thullaEvent }: Props) {
   const me = room.you;
   const players = room.players;
-  const n = players.length;
   const myPlayer = players.find((p) => p.id === me);
-  const mySeat = myPlayer?.seat ?? 0;
-
-  // Opponents ordered clockwise from me.
-  const opponents = useMemo(
-    () =>
-      players
-        .filter((p) => p.id !== me)
-        .sort((a, b) => ((a.seat - mySeat + n) % n) - ((b.seat - mySeat + n) % n)),
-    [players, me, mySeat, n],
-  );
 
   const nameOf = (id: string) => players.find((p) => p.id === id)?.name ?? id;
   const isMyTurn = room.turnPlayerId === me;
@@ -41,13 +34,22 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
     room.turnDeadline !== null ? Math.max(0, Math.ceil((room.turnDeadline - now) / 1000)) : null;
 
   const [selected, setSelected] = useState<Card | null>(null);
-  const [soundId, setSoundId] = useState<string | null>(null);
+  const [savedId, setSoundIdState] = useState<string | null>(getMySound);
+  // A saved sound the table can no longer use (e.g. an adult clip while adult sounds are off) counts as no sound.
+  const playable = new Set(visibleSounds(getSounds(), room.settings.adultSounds).map((s) => s.id));
+  const soundId = savedId !== null && playable.has(savedId) ? savedId : null;
+
+  // The chosen sound is remembered on this device and reused for every thulla.
+  const setSoundId = (id: string | null) => {
+    setMySound(id);
+    setSoundIdState(id);
+  };
 
   // A selection made on my turn must not carry over to someone else's turn.
   useEffect(() => {
     if (!isMyTurn) {
       setSelected(null);
-      setSoundId(null);
+      setSoundIdState(getMySound());
     }
   }, [isMyTurn]);
 
@@ -67,7 +69,7 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
       payload: aboutToThulla && soundId ? { card, soundId } : { card },
     });
     setSelected(null);
-    setSoundId(null);
+    setSoundIdState(getMySound());
   };
 
   const tapCard = (card: Card) => {
@@ -82,44 +84,16 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
   return (
     <div className={`flex flex-1 flex-col gap-3 ${myPlayer?.out ? '' : 'pb-[calc(5rem+env(safe-area-inset-bottom))]'}`}>
       <ThullaBanner event={thullaEvent} nameOf={nameOf} />
+      <TakePrompt room={room} />
 
       <div className="flex items-center justify-between text-xs text-emerald-200/80">
         <span>
           Round {room.round}
           {room.isFirstTrick && <span className="ml-2 text-amber-200">First trick: everyone plays</span>}
         </span>
-        <span>Waste {room.wasteCount}</span>
       </div>
 
-      {opponents.length > 5 ? (
-        <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1" data-testid="opponents-row">
-          {opponents.map((p) => (
-            <OpponentChip key={p.id} player={p} isTurn={room.turnPlayerId === p.id} />
-          ))}
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 gap-2 min-[400px]:grid-cols-3">
-          {opponents.map((p) => (
-            <OpponentSeat key={p.id} player={p} isTurn={room.turnPlayerId === p.id} />
-          ))}
-        </div>
-      )}
-
-      <div data-testid="trick-area" className="relative flex min-h-[10rem] flex-1 flex-col items-center justify-center rounded-3xl bg-felt-900/70 p-3 ring-1 ring-white/5">
-        <span className="absolute left-3 top-2 text-xs text-emerald-200/70">{leadHint}</span>
-        {room.trick.length === 0 ? (
-          <p className="text-sm text-emerald-200/50">{room.isFirstTrick ? 'Opening trick' : 'Table is empty'}</p>
-        ) : (
-          <div className="flex flex-wrap items-end justify-center gap-2">
-            {room.trick.map((t) => (
-              <div key={t.playerId} className="flex flex-col items-center gap-1">
-                <PlayingCard card={t.card} size="sm" />
-                <span className="max-w-[4.5rem] truncate text-[11px] text-emerald-100/80">{nameOf(t.playerId)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <RoundTable room={room} />
 
       <div
         data-testid="turn-label"
@@ -144,10 +118,19 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
             <SoundBar value={soundId} onChange={setSoundId} adultAllowed={room.settings.adultSounds} />
           )}
 
+          {room.takeRequest?.from === me && (
+            <p className="text-center text-xs text-amber-200">Waiting for {nameOf(room.takeRequest.to)} to answer…</p>
+          )}
+          {isMyTurn && !room.isFirstTrick && !room.takeRequest && (
+            <TakeButton targetName={room.canTakeFrom ? nameOf(room.canTakeFrom) : null} />
+          )}
+
           <div className="flex flex-wrap justify-center gap-1.5 pt-1">
-            {hand.map((c) => (
+            {hand.map((c, i) => (
               <PlayingCard
                 key={cardKey(c)}
+                className="animate-deal"
+                style={{ animationDelay: `${i * 35}ms` }}
                 card={c}
                 size={handSize}
                 testId="hand-card"
@@ -180,45 +163,6 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-function OpponentChip({ player, isTurn }: { player: PlayerView; isTurn: boolean }) {
-  return (
-    <div
-      className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ring-1 ${
-        isTurn ? 'bg-amber-400/15 ring-amber-400' : 'bg-black/25 ring-white/10'
-      } ${player.out ? 'opacity-60' : ''}`}
-    >
-      <span
-        className={`h-2 w-2 shrink-0 rounded-full ${player.connected ? 'bg-emerald-400' : 'bg-slate-500'}`}
-        title={player.connected ? 'Connected' : 'Disconnected'}
-      />
-      <span className="max-w-[6rem] truncate font-semibold">{player.name}</span>
-      {player.out ? <Badge>Out</Badge> : <span className="text-emerald-100/80">{player.cardCount}</span>}
-    </div>
-  );
-}
-
-function OpponentSeat({ player, isTurn }: { player: PlayerView; isTurn: boolean }) {
-  return (
-    <div
-      className={`rounded-xl p-2 ring-1 transition ${
-        isTurn ? 'bg-amber-400/10 ring-amber-400' : 'bg-black/20 ring-white/10'
-      } ${player.out ? 'opacity-60' : ''}`}
-    >
-      <div className="flex items-center gap-1.5">
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${player.connected ? 'bg-emerald-400' : 'bg-slate-500'}`}
-          title={player.connected ? 'Connected' : 'Disconnected'}
-        />
-        <span className="truncate text-sm font-semibold">{player.name}</span>
-      </div>
-      <div className="mt-1 flex items-center justify-between text-xs text-emerald-100/80">
-        {player.out ? <Badge>Out</Badge> : <span>{player.cardCount} cards</span>}
-        <span>pen. {player.totalPenalty}</span>
-      </div>
     </div>
   );
 }

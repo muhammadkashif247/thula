@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { RoomView, Settings } from '@thulla/shared-types';
 import { sendMessage } from '../lib/socket';
+import { getMySound, setMySound } from '../lib/sounds';
 import { Badge, Button, input, panel } from './ui';
 import { SoundControls } from './SoundBar';
 import SoundPills from './SoundPills';
@@ -20,6 +21,7 @@ export default function Lobby({ room }: Props) {
   const link = `${location.origin}/r/${room.code}`;
   const whatsapp = `https://wa.me/?text=${encodeURIComponent(`Join my Thulla game: ${link}`)}`;
   const [copied, setCopied] = useState(false);
+  const [mine, setMine] = useState(getMySound);
 
   const copyLink = async () => {
     try {
@@ -86,6 +88,20 @@ export default function Lobby({ room }: Props) {
           Tap to hear a sound. Only you hear it; nothing is sent to the table.
         </p>
         <SoundPills adultAllowed={room.settings.adultSounds} />
+      </section>
+
+      <section className={panel}>
+        <h2 className="mb-1 font-semibold">Your thulla sound</h2>
+        <p className="mb-3 text-xs text-emerald-200/70">Plays to everyone whenever you give a thulla.</p>
+        <SoundPills
+          withNoSound
+          adultAllowed={room.settings.adultSounds}
+          value={mine}
+          onSelect={(id) => {
+            setMySound(id);
+            setMine(id);
+          }}
+        />
       </section>
 
       <section className={panel}>

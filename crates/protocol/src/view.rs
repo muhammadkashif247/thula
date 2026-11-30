@@ -34,6 +34,17 @@ pub struct RoomView {
     pub last_round: Option<LastRound>,
     /// Set when gameOver: lowest total.
     pub winner_id: Option<String>,
+    /// A pending "take cards" request: `from` asks to take `to`'s cards.
+    pub take_request: Option<TakeRequestView>,
+    /// playerId whose cards the viewer may ask to take right now, if any.
+    pub can_take_from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeRequestView {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

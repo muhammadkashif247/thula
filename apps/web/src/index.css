@@ -37,3 +37,51 @@
 .animate-thulla {
   animation: thulla-pop 0.35s ease-out;
 }
+
+@keyframes thulla-shake {
+  0%, 100% { transform: translate(-50%, -50%); }
+  20% { transform: translate(calc(-50% - 6px), -50%) rotate(-6deg); }
+  40% { transform: translate(calc(-50% + 6px), -50%) rotate(6deg); }
+  60% { transform: translate(calc(-50% - 4px), -50%) rotate(-3deg); }
+  80% { transform: translate(calc(-50% + 3px), -50%); }
+}
+
+.animate-shake {
+  animation: thulla-shake 0.6s ease-in-out;
+}
+
+/* Emoji reaction: drifts up and fades over the 2.5 s it stays on screen. */
+@keyframes thulla-float {
+  from {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateY(-24px);
+    opacity: 0;
+  }
+}
+
+.animate-float {
+  animation: thulla-float 2.5s ease-out forwards;
+}
+
+@keyframes thulla-deal {
+  from {
+    transform: translateY(60px) rotate(-8deg) scale(0.7);
+    opacity: 0;
+  }
+}
+
+.animate-deal {
+  animation: thulla-deal 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-shake,
+  .animate-deal,
+  .animate-thulla,
+  .animate-float {
+    animation: none;
+  }
+}

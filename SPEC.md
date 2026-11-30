@@ -45,6 +45,7 @@ Only touch files you own. Never delete other agents' files.
 - Shootout: if exactly 2 players are active at the START of a (non-first) trick and a thulla is played, the round ends at once: the thulla player gets away (finish order), the other is the Bhabhi.
 - Round over when <= 1 active player remains. The remaining player is the Bhabhi (appended last). If 0 remain, the last power holder is the Bhabhi (move them to last).
 - Penalties per round by finish position: 1st = 0, 2nd = 1, last (Bhabhi) = 3, everyone else = 2. (With 3 players: 0,1,3.)
+- Take cards: a seat earns a take credit when the next active player clockwise of it plays an off-suit thulla that ends a trick (not the opening trick, not a shootout) and it picks that trick up. On your own turn (never in the opening/first trick), before playing, with an unused credit against the current next active player, you may ask to take ALL their cards. They accept or deny. Accept: you get all their cards and they are out (got away); it is still your turn; the credit is used up. Deny: the credit is forfeited and you play normally.
 - Auto-play (timeouts): the lowest legal card (lowest rank; tie → suit order S,H,D,C; then deck 0 first).
 
 ## 3. Engine API (crates/engine, crate name `thulla_engine`)
@@ -135,6 +136,10 @@ Card JSON: `{"suit":"S","rank":14,"deck":0}`. Settings JSON: camelCase of sectio
 | `game:start` | none — host only, >= 3 players. In lobby/gameOver: new game (penalties reset). In roundOver: next round |
 | `game:play` | `{ card, soundId? }` |
 | `room:kick` | `{ playerId }` host only, not during playing |
+| `take:request` | none — on your turn, before playing; asks to take all cards of `canTakeFrom`. One per turn |
+| `take:answer` | `{ accept: boolean }` — only the `takeRequest.to` player, while a request is pending |
+| `emoji:send` | `{ emoji }` — one of `😂 🔥 😡 👏 🤣 😭 🙏 💀 🥳 👀 😎 🤡`; any room status. Shares the chat rate limit (600 ms); over it, dropped silently |
+| `sound:play` | `{ soundId }` — must exist in the room's sounds and be allowed (Classic pack, or adult sounds enabled); any room status. Rate limit 2000 ms per player; over it, dropped silently |
 | `ping` | none |
 
 ### Server → Client
@@ -142,8 +147,10 @@ Card JSON: `{"suit":"S","rank":14,"deck":0}`. Settings JSON: camelCase of sectio
 |---|---|
 | `room:state` | RoomView (below), sent to each socket on every change (personalised `you`) |
 | `hand:update` | `{ hand: Card[], legal: Card[] }` private to that player |
-| `trick:resolved` | `{ kind: "clean"\|"thulla"\|"firstTrick", fromPlayer: string\|null, winner: string, soundId: string\|null }` | (fromPlayer and winner are playerIds) |
+| `trick:resolved` | `{ kind: "clean"\|"thulla"\|"firstTrick", fromPlayer: string\|null, winner: string, soundId: string\|null, cards: {playerId, card}[] }` | (fromPlayer and winner are playerIds) |
 | `error` | `{ code, message }` codes: `ROOM_NOT_FOUND, ROOM_FULL, GAME_IN_PROGRESS, BAD_NAME, NOT_HOST, NOT_YOUR_TURN, ILLEGAL_CARD, NOT_ENOUGH_PLAYERS, BAD_REQUEST, KICKED, OTHER_TAB` |
+| `emoji` | `{ playerId, emoji }` broadcast to the room |
+| `sound:played` | `{ playerId, soundId }` broadcast to the room |
 | `pong` | none |
 
 RoomView:
@@ -163,7 +170,9 @@ RoomView:
   "wasteCount": 12,
   "isFirstTrick": true,
   "lastRound": null | { "finishOrder": ["<id>", ...], "bhabhiId": "<id>", "penalties": { "<id>": 3 } },
-  "winnerId": null | "<id>"                  // set when gameOver: lowest total
+  "winnerId": null | "<id>",                 // set when gameOver: lowest total
+  "takeRequest": null | { "from": "<id>", "to": "<id>" },  // pending take-cards request
+  "canTakeFrom": null | "<id>"               // whose cards the viewer may ask to take now
 }
 ```
 playerId = the client's guestId (UUID string).

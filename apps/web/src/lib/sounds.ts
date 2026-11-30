@@ -43,22 +43,60 @@ export function getSounds(): SoundDef[] {
 }
 
 export function isMuted(): boolean {
-  return localStorage.getItem(MUTED_KEY) === '1';
+  try {
+    return localStorage.getItem(MUTED_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function setMuted(muted: boolean): void {
-  localStorage.setItem(MUTED_KEY, muted ? '1' : '0');
+  try {
+    localStorage.setItem(MUTED_KEY, muted ? '1' : '0');
+  } catch {
+    /* storage unavailable: the mute just isn't remembered */
+  }
 }
 
 export function getVolume(): number {
-  const raw = localStorage.getItem(VOLUME_KEY);
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(VOLUME_KEY);
+  } catch {
+    return DEFAULT_VOLUME;
+  }
   if (raw === null) return DEFAULT_VOLUME;
   const v = Number(raw);
   return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : DEFAULT_VOLUME;
 }
 
 export function setVolume(volume: number): void {
-  localStorage.setItem(VOLUME_KEY, String(Math.min(1, Math.max(0, volume))));
+  try {
+    localStorage.setItem(VOLUME_KEY, String(Math.min(1, Math.max(0, volume))));
+  } catch {
+    /* storage unavailable: the volume just isn't remembered */
+  }
+}
+
+const MY_SOUND_KEY = 'thulla.mySound';
+
+/** The thulla sound this device remembers, or null if none is saved (or storage is unavailable). */
+export function getMySound(): string | null {
+  try {
+    return localStorage.getItem(MY_SOUND_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Saves the thulla sound for this device. null clears it. */
+export function setMySound(id: string | null): void {
+  try {
+    if (id === null) localStorage.removeItem(MY_SOUND_KEY);
+    else localStorage.setItem(MY_SOUND_KEY, id);
+  } catch {
+    /* storage unavailable (private mode, blocked): the choice just isn't remembered */
+  }
 }
 
 /** Sounds a player may pick: adult clips only when adult sounds are on. */
@@ -66,21 +104,41 @@ export function visibleSounds(list: SoundDef[], adultAllowed: boolean): SoundDef
   return list.filter((s) => s.pack === 'classic' || adultAllowed);
 }
 
+/** Clips started by playSound that have not finished yet, so mute can cut them off. */
+const playing = new Set<HTMLAudioElement>();
+
 /** Plays a preloaded clip. Clones the element so overlapping plays work. */
-export function playSound(id: string | null | undefined, scale = 1): void {
-  if (!id || isMuted()) return;
-  const base = elements.get(id);
-  if (!base) return;
-  const el = base.cloneNode() as HTMLAudioElement;
-  el.volume = Math.min(1, getVolume() * scale);
-  el.play().catch(() => {
-    /* autoplay blocked before the first user gesture; ignore */
-  });
+export function playSound(id: string | null | undefined, scale = 1): HTMLAudioElement | null {
+  try {
+    if (!id || isMuted()) return null;
+    const base = elements.get(id);
+    if (!base) return null;
+    const el = base.cloneNode() as HTMLAudioElement;
+    el.volume = Math.min(1, getVolume() * scale);
+    playing.add(el);
+    el.addEventListener('ended', () => playing.delete(el), { once: true });
+    el.play().catch(() => {
+      /* autoplay blocked before the first user gesture; ignore */
+    });
+    return el;
+  } catch {
+    /* audio unavailable in this browser: play nothing rather than throw */
+    return null;
+  }
 }
+
+/** Silences every clip that is still playing. */
+export function stopAllSounds(): void {
+  for (const el of playing) el.pause();
+  playing.clear();
+}
+
+let previewEl: HTMLAudioElement | null = null;
 
 /** Plays a clip quietly on this device only. Nothing is sent to the server. */
 export function previewSound(id: string): void {
-  playSound(id, PREVIEW_SCALE);
+  previewEl?.pause(); // cut the previous preview so only the latest plays
+  previewEl = playSound(id, PREVIEW_SCALE);
 }
 
 /** Browsers block audio until a user gesture; touch each element once on the first gesture. */

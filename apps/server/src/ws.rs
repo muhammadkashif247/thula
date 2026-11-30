@@ -136,6 +136,11 @@ async fn handle_message(
                 }
                 ClientMessage::GamePlay(p) => room.play(&j.guest_id, p.card, p.sound_id),
                 ClientMessage::RoomKick(p) => room.kick(&j.guest_id, &p.player_id),
+                ClientMessage::ChatSend(p) => room.chat(&j.guest_id, &p.text),
+                ClientMessage::EmojiSend(p) => room.emoji(&j.guest_id, &p.emoji),
+                ClientMessage::SoundPlay(p) => room.play_sound(&j.guest_id, &p.sound_id),
+                ClientMessage::TakeRequest => room.request_take(&j.guest_id),
+                ClientMessage::TakeAnswer(p) => room.answer_take(&j.guest_id, p.accept),
                 ClientMessage::RoomJoin(_) | ClientMessage::Ping => Ok(()),
             };
             match result {

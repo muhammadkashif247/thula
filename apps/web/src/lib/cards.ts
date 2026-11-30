@@ -63,3 +63,9 @@ export function isAboutToThulla(args: {
   if (!isMyTurn || isFirstTrick || leadSuit === null || legal.length === 0) return false;
   return !legal.some((c) => c.suit === leadSuit);
 }
+
+/** Export name in @letele/playing-cards, e.g. S10, Ha, Dk. */
+export function deckKey(c: Pick<Card, 'suit' | 'rank'>): string {
+  const r = c.rank > 10 ? rankLabel(c.rank).toLowerCase() : String(c.rank);
+  return `${c.suit}${r}`;
+}
