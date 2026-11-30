@@ -1,0 +1,17 @@
+[package]
+name = "thulla-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "thulla_engine"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
