@@ -12,7 +12,7 @@ export default function Results({ room }: { room: RoomView }) {
   const totals = [...room.players].sort((a, b) => a.totalPenalty - b.totalPenalty || a.seat - b.seat);
 
   return (
-    <div className="flex flex-1 flex-col gap-4">
+    <div className="flex flex-1 flex-col gap-4" data-testid="results">
       <header className="pt-2 text-center">
         <p className="text-xs uppercase tracking-[0.3em] text-amber-200/80">
           {isGameOver ? 'Game over' : `Round ${room.round} over`}

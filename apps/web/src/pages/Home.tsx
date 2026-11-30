@@ -52,7 +52,7 @@ export default function Home() {
       </header>
 
       <section className={`${panel} space-y-3`}>
-        <Button variant="primary" className="w-full py-3 text-base" onClick={create} disabled={busy}>
+        <Button variant="primary" className="w-full py-3 text-base" onClick={create} disabled={busy} data-testid="create-room">
           Create room
         </Button>
         <p className="text-center text-xs text-emerald-200/70">You will get a link to share. Up to 10 players.</p>

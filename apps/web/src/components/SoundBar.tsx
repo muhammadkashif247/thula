@@ -26,7 +26,7 @@ export default function SoundBar({ value, onChange, adultAllowed }: Props) {
   const options = list.filter((s) => s.pack === 'classic' || adultAllowed);
 
   return (
-    <div className={`${panel} w-full`}>
+    <div className={`${panel} w-full`} data-testid="sound-bar">
       <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-200">
         Off-suit: pick a sound for your thulla
       </p>

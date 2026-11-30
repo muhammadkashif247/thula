@@ -34,7 +34,7 @@ export default function Lobby({ room }: Props) {
     <div className="flex flex-1 flex-col gap-4">
       <section className={`${panel} text-center`}>
         <p className="text-xs uppercase tracking-[0.3em] text-amber-200/80">Room code</p>
-        <p className="mt-1 font-mono text-4xl font-bold tracking-[0.25em] text-amber-300">{room.code}</p>
+        <p className="mt-1 font-mono text-4xl font-bold tracking-[0.25em] text-amber-300" data-testid="room-code">{room.code}</p>
         <div className="mt-4 grid grid-cols-2 gap-2">
           <Button onClick={copyLink}>{copied ? 'Copied!' : 'Copy link'}</Button>
           <a
@@ -91,6 +91,7 @@ export default function Lobby({ room }: Props) {
               variant="primary"
               className="w-full py-3 text-base"
               disabled={!canStart}
+              data-testid="start-game"
               onClick={() => sendMessage({ type: 'game:start' })}
             >
               {isRematch ? 'Rematch' : 'Start game'}

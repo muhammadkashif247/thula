@@ -106,6 +106,7 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
       </div>
 
       <div
+        data-testid="turn-label"
         className={`flex items-center justify-between rounded-xl px-3 py-2 text-sm ${
           isMyTurn ? 'bg-amber-400 font-semibold text-felt-950' : 'bg-black/25'
         }`}
@@ -133,6 +134,7 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
                 key={cardKey(c)}
                 card={c}
                 size={handSize}
+                testId="hand-card"
                 selected={!!selectedValid && sameCard(selectedValid, c)}
                 disabled={!isLegal(c)}
                 onClick={() => tapCard(c)}
@@ -148,7 +150,12 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
                   ? 'Tap a card, then Play'
                   : `${hand.length} cards`}
             </span>
-            <Button variant="primary" disabled={!selectedValid} onClick={() => selectedValid && play(selectedValid)}>
+            <Button
+              variant="primary"
+              disabled={!selectedValid}
+              data-testid="play-button"
+              onClick={() => selectedValid && play(selectedValid)}
+            >
               Play
             </Button>
           </div>

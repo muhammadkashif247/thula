@@ -22,9 +22,10 @@ interface Props {
   disabled?: boolean;
   onClick?: () => void;
   className?: string;
+  testId?: string;
 }
 
-export default function PlayingCard({ card, size = 'md', selected = false, disabled = false, onClick, className = '' }: Props) {
+export default function PlayingCard({ card, size = 'md', selected = false, disabled = false, onClick, className = '', testId }: Props) {
   const red = isRedSuit(card.suit);
   const rank = rankLabel(card.rank);
   const symbol = suitSymbol(card.suit);
@@ -57,7 +58,7 @@ export default function PlayingCard({ card, size = 'md', selected = false, disab
 
   if (!onClick) {
     return (
-      <div className={classes} aria-label={`${rank} of ${suitName(card.suit)}`}>
+      <div className={classes} aria-label={`${rank} of ${suitName(card.suit)}`} data-testid={testId}>
         {face}
       </div>
     );
@@ -71,6 +72,8 @@ export default function PlayingCard({ card, size = 'md', selected = false, disab
       disabled={disabled}
       aria-label={`${rank} of ${suitName(card.suit)}`}
       aria-pressed={selected}
+      data-testid={testId}
+      data-selected={selected}
     >
       {face}
     </button>
