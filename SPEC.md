@@ -143,7 +143,7 @@ Card JSON: `{"suit":"S","rank":14,"deck":0}`. Settings JSON: camelCase of sectio
 | `room:state` | RoomView (below), sent to each socket on every change (personalised `you`) |
 | `hand:update` | `{ hand: Card[], legal: Card[] }` private to that player |
 | `trick:resolved` | `{ kind: "clean"\|"thulla"\|"firstTrick", fromPlayer: string\|null, winner: string, soundId: string\|null }` | (fromPlayer and winner are playerIds) |
-| `error` | `{ code, message }` codes: `ROOM_NOT_FOUND, ROOM_FULL, GAME_IN_PROGRESS, BAD_NAME, NOT_HOST, NOT_YOUR_TURN, ILLEGAL_CARD, NOT_ENOUGH_PLAYERS, BAD_REQUEST` |
+| `error` | `{ code, message }` codes: `ROOM_NOT_FOUND, ROOM_FULL, GAME_IN_PROGRESS, BAD_NAME, NOT_HOST, NOT_YOUR_TURN, ILLEGAL_CARD, NOT_ENOUGH_PLAYERS, BAD_REQUEST, KICKED, OTHER_TAB` |
 | `pong` | none |
 
 RoomView:
