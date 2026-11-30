@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { createRoom, roomInfo } from '../lib/api';
+import { createRoom, HttpError, roomInfo } from '../lib/api';
 import { Button, input, panel } from '../components/ui';
 
 export default function Home() {
@@ -15,8 +15,15 @@ export default function Home() {
     try {
       const code = await createRoom();
       navigate(`/r/${code}`);
-    } catch {
-      setError('Could not create a room. Try again.');
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 0;
+      setError(
+        status === 429
+          ? 'Too many rooms — try again in a minute'
+          : status === 503
+            ? 'Server is busy — try again soon'
+            : 'Could not create a room. Try again.',
+      );
       setBusy(false);
     }
   };

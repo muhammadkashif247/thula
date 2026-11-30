@@ -30,8 +30,20 @@ pub enum ClientMessage {
     /// Play a soundboard clip by id.
     #[serde(rename = "sound:play")]
     SoundPlay(SoundPlay),
+    /// Leave the room for good (seat removed, or left-while-playing).
+    #[serde(rename = "room:leave")]
+    RoomLeave,
+    /// Host-only: lock or unlock the room against new players.
+    #[serde(rename = "room:lock")]
+    RoomLock(RoomLock),
     #[serde(rename = "ping")]
     Ping,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomLock {
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

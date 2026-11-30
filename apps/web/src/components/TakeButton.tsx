@@ -35,7 +35,12 @@ export default function TakeButton({ targetName }: Props) {
         {hint}
       </div>
       {targetName !== null ? (
-        <Button variant="secondary" data-testid="take-button" onClick={() => sendMessage({ type: 'take:request' })}>
+        <Button
+          variant="secondary"
+          data-testid="take-button"
+          className="h-9 rounded-full"
+          onClick={() => sendMessage({ type: 'take:request' })}
+        >
           Take {targetName}&apos;s cards
         </Button>
       ) : (
@@ -43,7 +48,7 @@ export default function TakeButton({ targetName }: Props) {
           variant="secondary"
           aria-disabled="true"
           data-testid="take-button"
-          className="opacity-40"
+          className="h-9 rounded-full opacity-40"
           onClick={() => {
             setHint(HINT_TEXT);
             if (timer.current !== null) clearTimeout(timer.current);

@@ -7,7 +7,7 @@ mod server;
 mod view;
 
 pub use client::{
-    ChatSend, ClientMessage, EmojiSend, GamePlay, RoomJoin, RoomKick, RoomSettings, SoundPlay, TakeAnswer,
+    ChatSend, ClientMessage, EmojiSend, GamePlay, RoomJoin, RoomKick, RoomLock, RoomSettings, SoundPlay, TakeAnswer,
 };
 pub use rest::{CreateRoomResponse, Pack, RoomExistsResponse, SoundDef};
 pub use server::{
@@ -198,8 +198,8 @@ mod tests {
                 },
                 "round": 2,
                 "players": [
-                    {"id": "p1", "name": "Asha", "seat": 0, "connected": true, "cardCount": 0, "out": false, "totalPenalty": 3},
-                    {"id": "p2", "name": "Ravi", "seat": 1, "connected": false, "cardCount": 0, "out": false, "totalPenalty": 0}
+                    {"id": "p1", "name": "Asha", "seat": 0, "connected": true, "cardCount": 0, "out": false, "totalPenalty": 3, "left": false},
+                    {"id": "p2", "name": "Ravi", "seat": 1, "connected": false, "cardCount": 0, "out": false, "totalPenalty": 0, "left": false}
                 ],
                 "turnPlayerId": null,
                 "turnDeadline": null,
@@ -210,7 +210,8 @@ mod tests {
                 "lastRound": {"finishOrder": ["p2", "p1"], "bhabhiId": "p1", "penalties": {"p2": 0, "p1": 3}},
                 "winnerId": null,
                 "takeRequest": {"from": "p1", "to": "p2"},
-                "canTakeFrom": null
+                "canTakeFrom": null,
+                "locked": false
             }
         });
         let parsed: ServerMessage = serde_json::from_value(sample.clone()).unwrap();
@@ -238,9 +239,10 @@ mod tests {
                 exists: true,
                 player_count: 3,
                 status: RoomStatus::Lobby,
+                locked: false,
             })
             .unwrap(),
-            json!({"exists": true, "playerCount": 3, "status": "lobby"})
+            json!({"exists": true, "playerCount": 3, "status": "lobby", "locked": false})
         );
         assert_eq!(
             serde_json::to_value(CreateRoomResponse {
@@ -248,6 +250,31 @@ mod tests {
             })
             .unwrap(),
             json!({"code": "K7MQ2X"})
+        );
+    }
+
+    #[test]
+    fn leave_lock_and_left_shapes() {
+        assert_eq!(parse(json!({"type": "room:leave"})), ClientMessage::RoomLeave);
+        assert_eq!(
+            parse(json!({"type": "room:lock", "payload": {"locked": true}})),
+            ClientMessage::RoomLock(RoomLock { locked: true })
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMessage::RoomLeft).unwrap(),
+            json!({"type": "room:left"})
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::RoomLocked).unwrap(),
+            json!("ROOM_LOCKED")
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::RateLimited).unwrap(),
+            json!("RATE_LIMITED")
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::ServerFull).unwrap(),
+            json!("SERVER_FULL")
         );
     }
 

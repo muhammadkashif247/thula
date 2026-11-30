@@ -1,6 +1,7 @@
 import type { RoomView } from '@thulla/shared-types';
 import { sendMessage } from '../lib/socket';
 import { Badge, Button, panel } from './ui';
+import LockToggle from './LockToggle';
 
 export default function Results({ room }: { room: RoomView }) {
   const isHost = room.hostId === room.you;
@@ -61,7 +62,8 @@ export default function Results({ room }: { room: RoomView }) {
         </ul>
       </section>
 
-      <div className="mt-auto pt-2">
+      <div className="mt-auto space-y-2 pt-2">
+        <LockToggle room={room} className="w-full" />
         {isHost ? (
           <Button
             variant="primary"

@@ -38,6 +38,8 @@ pub struct RoomView {
     pub take_request: Option<TakeRequestView>,
     /// playerId whose cards the viewer may ask to take right now, if any.
     pub can_take_from: Option<String>,
+    /// Host locked the room: new players cannot join.
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,8 @@ pub struct PlayerView {
     pub card_count: usize,
     pub out: bool,
     pub total_penalty: u32,
+    /// Left mid-round; seat kept until the round ends.
+    pub left: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

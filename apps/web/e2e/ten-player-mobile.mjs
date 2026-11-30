@@ -42,8 +42,14 @@ async function isMyTurn(p) {
 
 async function playOne(p) {
   const page = p.page;
-  if (await page.getByTestId('sound-bar').isVisible().catch(() => false)) {
-    await page.getByTestId('sound-bar').getByRole('button', { name: 'FAHHH' }).click();
+  // The sound bar is collapsed by default: open it with Change/Pick if FAHHH is not showing.
+  const bar = page.getByTestId('sound-bar');
+  if (await bar.isVisible().catch(() => false)) {
+    const fahhh = bar.getByRole('button', { name: 'FAHHH' });
+    if (!(await fahhh.isVisible().catch(() => false))) {
+      await bar.getByRole('button', { name: /Change|Pick/ }).click();
+    }
+    await fahhh.click();
   }
   const playable = page.locator('[data-testid="hand-card"]:not([disabled])').first();
   await playable.click({ timeout: 5000 });
@@ -153,6 +159,7 @@ async function main() {
   } finally {
     await browser.close();
   }
+  process.exit(process.exitCode ?? 0);
 }
 
 main();

@@ -61,8 +61,14 @@ async function handCards(p) {
 async function playOne(p) {
   const page = p.page;
   // Off-suit play: the sound bar appears. Pick FAHHH before playing.
-  if (await page.getByTestId('sound-bar').isVisible().catch(() => false)) {
-    await page.getByTestId('sound-bar').getByRole('button', { name: 'FAHHH' }).click();
+  // The sound bar is collapsed by default: open it with Change/Pick if FAHHH is not showing.
+  const bar = page.getByTestId('sound-bar');
+  if (await bar.isVisible().catch(() => false)) {
+    const fahhh = bar.getByRole('button', { name: 'FAHHH' });
+    if (!(await fahhh.isVisible().catch(() => false))) {
+      await bar.getByRole('button', { name: /Change|Pick/ }).click();
+    }
+    await fahhh.click();
     log(`  ${p.label} picked FAHHH (thulla)`);
   }
   const playable = page.locator('[data-testid="hand-card"]:not([disabled])').first();
@@ -202,6 +208,7 @@ async function main() {
   } finally {
     await browser.close();
   }
+  process.exit(process.exitCode ?? 0);
 }
 
 main();

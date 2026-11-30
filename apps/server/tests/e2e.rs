@@ -142,7 +142,7 @@ async fn rest_endpoints() {
     assert_eq!(exists.status(), 200);
     assert_eq!(
         exists.json::<Value>().await.unwrap(),
-        json!({"exists": true, "playerCount": 0, "status": "lobby"})
+        json!({"exists": true, "playerCount": 0, "status": "lobby", "locked": false})
     );
     let missing = http
         .get(format!("{base}/api/rooms/NOPE00"))
@@ -192,15 +192,18 @@ async fn four_bots_play_a_round() {
             .await;
             bots.push((ws, guest_id));
         }
+        // Public ids come from `you`; guest ids never appear in outbound messages.
+        let mut public_ids = Vec::new();
         for (ws, _) in &mut bots {
-            wait_for_state(ws, |p| p["players"].as_array().map_or(0, Vec::len) == 4).await;
+            let state = wait_for_state(ws, |p| p["players"].as_array().map_or(0, Vec::len) == 4).await;
+            public_ids.push(state["you"].as_str().unwrap().to_string());
         }
 
         // Host starts the game; every bot then plays until the round is over.
-        let host_id = bots[0].1.clone();
+        let host_id = public_ids[0].clone();
         send(&mut bots[0].0, json!({"type": "game:start"})).await;
         let plays = Arc::new(AtomicUsize::new(0));
-        let reports = join_all(bots.into_iter().map(|(ws, id)| {
+        let reports = join_all(bots.into_iter().zip(public_ids).map(|((ws, _), id)| {
             let plays = Arc::clone(&plays);
             tokio::spawn(async move { play_until_round_over(ws, id, plays).await })
         }))

@@ -1,4 +1,8 @@
 //! WebSocket connection handling (`/ws`).
+//!
+//! Lock order: a room mutex may be held while taking the registry or rooms-map locks.
+//! Never hold one room's mutex while locking another room (join leaves the old room only
+//! after the new join succeeded and with no other room lock held).
 
 use std::{sync::Arc, time::Duration};
 
@@ -31,6 +35,7 @@ pub async fn ws_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> 
 /// A connection's membership in one room.
 struct Joined {
     handle: Arc<Mutex<Room>>,
+    code: String,
     guest_id: String,
     conn_id: Uuid,
 }
@@ -83,7 +88,7 @@ async fn run_socket(socket: WebSocket, state: AppState) {
     }
 
     if let Some(j) = joined.take() {
-        leave(j.handle, j.guest_id, j.conn_id).await;
+        disconnect(j.handle, j.guest_id, j.conn_id).await;
     }
     writer.abort();
 }
@@ -104,51 +109,141 @@ async fn handle_message(
             let _ = tx.send(ServerMessage::Pong);
         }
         ClientMessage::RoomJoin(payload) => {
-            if let Some(prev) = joined.take() {
-                leave(prev.handle, prev.guest_id, prev.conn_id).await;
-            }
+            // A failed join keeps the current seat; the old one is released only on success.
             match join(state, payload, tx.clone(), conn_id).await {
-                Ok(j) => *joined = Some(j),
-                Err(e) => send_error(tx, e),
-            }
-        }
-        other => {
-            let Some(j) = joined.as_ref() else {
-                send_error(
-                    tx,
-                    ErrorPayload::new(ErrorCode::BadRequest, "join a room first"),
-                );
-                return;
-            };
-            let mut room = j.handle.lock().await;
-            if !room.is_active_conn(&j.guest_id, j.conn_id) {
-                send_error(
-                    tx,
-                    ErrorPayload::new(ErrorCode::OtherTab, "You joined from another tab"),
-                );
-                return;
-            }
-            let result = match other {
-                ClientMessage::RoomSettings(p) => room.set_settings(&j.guest_id, p.settings),
-                ClientMessage::GameStart => {
-                    let seed: u64 = rand::thread_rng().gen();
-                    room.start(&j.guest_id, seed)
+                Ok(j) => {
+                    if let Some(prev) = joined.replace(j) {
+                        let same_seat = joined
+                            .as_ref()
+                            .is_some_and(|n| n.code == prev.code && n.guest_id == prev.guest_id);
+                        if !same_seat {
+                            disconnect(prev.handle, prev.guest_id, prev.conn_id).await;
+                        }
+                    }
                 }
-                ClientMessage::GamePlay(p) => room.play(&j.guest_id, p.card, p.sound_id),
-                ClientMessage::RoomKick(p) => room.kick(&j.guest_id, &p.player_id),
-                ClientMessage::ChatSend(p) => room.chat(&j.guest_id, &p.text),
-                ClientMessage::EmojiSend(p) => room.emoji(&j.guest_id, &p.emoji),
-                ClientMessage::SoundPlay(p) => room.play_sound(&j.guest_id, &p.sound_id),
-                ClientMessage::TakeRequest => room.request_take(&j.guest_id),
-                ClientMessage::TakeAnswer(p) => room.answer_take(&j.guest_id, p.accept),
-                ClientMessage::RoomJoin(_) | ClientMessage::Ping => Ok(()),
-            };
-            match result {
-                Ok(()) => timers::sync(&j.handle, &mut room),
                 Err(e) => send_error(tx, e),
             }
         }
+        ClientMessage::RoomLeave => leave_room(state, tx, conn_id, joined).await,
+        other => act(other, state, tx, conn_id, joined).await,
     }
+}
+
+/// Every message that needs a joined, still-bound seat.
+async fn act(
+    msg: ClientMessage,
+    state: &AppState,
+    tx: &mpsc::UnboundedSender<ServerMessage>,
+    conn_id: Uuid,
+    joined: &mut Option<Joined>,
+) {
+    let Some(j) = joined.as_ref() else {
+        send_error(
+            tx,
+            ErrorPayload::new(ErrorCode::BadRequest, "join a room first"),
+        );
+        return;
+    };
+    let (handle, guest, code) = (Arc::clone(&j.handle), j.guest_id.clone(), j.code.clone());
+    let mut room = handle.lock().await;
+    if !room.is_active_conn(&guest, conn_id) {
+        let stale_tab = room.has_player(&guest);
+        drop(room);
+        if stale_tab {
+            send_error(
+                tx,
+                ErrorPayload::new(ErrorCode::OtherTab, "You joined from another tab"),
+            );
+        } else {
+            // Removed by the host or the sweeper: the socket is no longer in any room.
+            *joined = None;
+            send_error(
+                tx,
+                ErrorPayload::new(ErrorCode::BadRequest, "join a room first"),
+            );
+        }
+        return;
+    }
+    let result = match msg {
+        ClientMessage::RoomSettings(p) => room.set_settings(&guest, p.settings),
+        ClientMessage::GameStart => {
+            let seed: u64 = rand::thread_rng().gen();
+            room.start(&guest, seed)
+        }
+        ClientMessage::GamePlay(p) => room.play(&guest, p.card, p.sound_id),
+        ClientMessage::RoomKick(p) => match room.kick(&guest, &p.player_id) {
+            Ok(removed) => {
+                state.unregister(&code, &[removed]).await;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
+        ClientMessage::RoomLock(p) => room.set_locked(&guest, p.locked),
+        ClientMessage::ChatSend(p) => room.chat(&guest, &p.text),
+        ClientMessage::EmojiSend(p) => room.emoji(&guest, &p.emoji),
+        ClientMessage::SoundPlay(p) => room.play_sound(&guest, &p.sound_id),
+        ClientMessage::TakeRequest => room.request_take(&guest),
+        ClientMessage::TakeAnswer(p) => room.answer_take(&guest, p.accept),
+        // Routed in `handle_message`.
+        ClientMessage::RoomJoin(_) | ClientMessage::RoomLeave | ClientMessage::Ping => Ok(()),
+    };
+    match result {
+        Ok(()) => {
+            timers::sync(&handle, &mut room);
+            if room.player_count() == 0 {
+                state.drop_room(&code, &mut room).await;
+            }
+        }
+        Err(e) => send_error(tx, e),
+    }
+}
+
+/// `room:leave`: the leaver is told `room:left` before the socket is unbound.
+async fn leave_room(
+    state: &AppState,
+    tx: &mpsc::UnboundedSender<ServerMessage>,
+    conn_id: Uuid,
+    joined: &mut Option<Joined>,
+) {
+    let Some(j) = joined.as_ref() else {
+        send_error(
+            tx,
+            ErrorPayload::new(ErrorCode::BadRequest, "you are not in a room"),
+        );
+        return;
+    };
+    let (handle, guest, code) = (Arc::clone(&j.handle), j.guest_id.clone(), j.code.clone());
+    let mut room = handle.lock().await;
+    if !room.is_active_conn(&guest, conn_id) {
+        let stale_tab = room.has_player(&guest);
+        drop(room);
+        if stale_tab {
+            send_error(
+                tx,
+                ErrorPayload::new(ErrorCode::OtherTab, "You joined from another tab"),
+            );
+        } else {
+            *joined = None;
+            send_error(
+                tx,
+                ErrorPayload::new(ErrorCode::BadRequest, "you are not in a room"),
+            );
+        }
+        return;
+    }
+    if let Err(e) = room.leave(&guest) {
+        drop(room);
+        send_error(tx, e);
+        return;
+    }
+    let _ = tx.send(ServerMessage::RoomLeft);
+    state.unregister(&code, std::slice::from_ref(&guest)).await;
+    timers::sync(&handle, &mut room);
+    if room.player_count() == 0 {
+        state.drop_room(&code, &mut room).await;
+    }
+    drop(room);
+    *joined = None;
 }
 
 async fn join(
@@ -172,18 +267,46 @@ async fn join(
         room.join(&guest_id, &name, tx, conn_id)?;
         timers::sync(&handle, &mut room);
     }
+    // One room per guest: the join succeeded, so the old seat (if any) is left now.
+    let previous = state
+        .registry
+        .lock()
+        .await
+        .insert(guest_id.clone(), code.clone());
+    if let Some(prev) = previous.filter(|prev| *prev != code) {
+        leave_seat(state, &prev, &guest_id).await;
+    }
     Ok(Joined {
         handle,
+        code,
         guest_id,
         conn_id,
     })
 }
 
+/// Leaves a guest's seat in `code` (implicit leave when they join another room).
+async fn leave_seat(state: &AppState, code: &str, guest_id: &str) {
+    let Some(handle) = state.find_room(code).await else {
+        return;
+    };
+    let mut room = handle.lock().await;
+    if room.dead || room.leave(guest_id).is_err() {
+        return;
+    }
+    state.unregister(code, &[guest_id.to_string()]).await;
+    if room.player_count() == 0 {
+        state.drop_room(code, &mut room).await;
+    } else {
+        timers::sync(&handle, &mut room);
+    }
+}
+
 /// Marks a connection's player disconnected (seat kept) and schedules the host check.
-async fn leave(handle: Arc<Mutex<Room>>, guest_id: String, conn_id: Uuid) {
+async fn disconnect(handle: Arc<Mutex<Room>>, guest_id: String, conn_id: Uuid) {
     let mut room = handle.lock().await;
     if let Some(gen) = room.mark_disconnected(&guest_id, conn_id) {
         timers::schedule_host_check(Arc::clone(&handle), guest_id, gen);
         timers::sync(&handle, &mut room);
     }
 }
+

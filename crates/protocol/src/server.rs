@@ -21,6 +21,9 @@ pub enum ServerMessage {
     Emoji(EmojiSent),
     #[serde(rename = "sound:played")]
     SoundPlayed(SoundPlayed),
+    /// Sent to the leaver right before their socket is unbound from the room.
+    #[serde(rename = "room:left")]
+    RoomLeft,
     #[serde(rename = "pong")]
     Pong,
 }
@@ -84,6 +87,9 @@ pub enum ErrorCode {
     BadRequest,
     Kicked,
     OtherTab,
+    RoomLocked,
+    RateLimited,
+    ServerFull,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

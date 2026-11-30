@@ -40,6 +40,8 @@ interface GameState {
   chatSeq: number;
   /** last 30 emoji and sound reactions, newest last */
   reactions: Reaction[];
+  /** set when the server confirmed this player left; RoomPage navigates Home */
+  leftRoom: boolean;
   setConn: (conn: ConnStatus) => void;
   applyServerMessage: (msg: ServerMessage) => void;
   reset: () => void;
@@ -58,6 +60,7 @@ const initial = {
   chat: [] as ChatLine[],
   chatSeq: 0,
   reactions: [] as Reaction[],
+  leftRoom: false,
 };
 
 export const useStore = create<GameState>()((set, get) => ({
@@ -99,6 +102,7 @@ export const useStore = create<GameState>()((set, get) => ({
       case 'sound:played':
         addReaction({ playerId: msg.payload.playerId, text: msg.payload.soundId, kind: 'sound', at: Date.now() });
         break;
+      case 'room:left':
       case 'pong':
         break;
     }

@@ -38,6 +38,8 @@ export interface PlayerView {
   cardCount: number;
   out: boolean;
   totalPenalty: number;
+  /** seat left the room mid-game; auto-played until the round ends */
+  left: boolean;
 }
 
 export interface TrickPlay {
@@ -75,6 +77,8 @@ export interface RoomView {
   takeRequest: TakeRequestView | null;
   /** playerId whose cards the viewing player may ask to take now */
   canTakeFrom: string | null;
+  /** host locked the room: new players cannot join */
+  locked: boolean;
 }
 
 export interface TakeRequestView {
@@ -102,7 +106,10 @@ export type ErrorCode =
   | 'NOT_ENOUGH_PLAYERS'
   | 'BAD_REQUEST'
   | 'KICKED'
-  | 'OTHER_TAB';
+  | 'OTHER_TAB'
+  | 'ROOM_LOCKED'
+  | 'RATE_LIMITED'
+  | 'SERVER_FULL';
 
 export interface ErrorPayload {
   code: ErrorCode;
@@ -123,6 +130,8 @@ export type ClientMessage =
   | { type: 'game:start'; payload?: undefined }
   | { type: 'game:play'; payload: { card: Card; soundId?: string | null } }
   | { type: 'room:kick'; payload: { playerId: string } }
+  | { type: 'room:leave'; payload?: undefined }
+  | { type: 'room:lock'; payload: { locked: boolean } }
   | { type: 'take:request'; payload?: undefined }
   | { type: 'take:answer'; payload: { accept: boolean } }
   | { type: 'chat:send'; payload: { text: string } }
@@ -139,6 +148,7 @@ export type ServerMessage =
   | { type: 'chat:message'; payload: ChatMessage }
   | { type: 'emoji'; payload: { playerId: string; emoji: string } }
   | { type: 'sound:played'; payload: { playerId: string; soundId: string } }
+  | { type: 'room:left'; payload?: undefined }
   | { type: 'pong'; payload?: undefined };
 
 /** Section 6: config/sounds.json entry, served by GET /api/sounds */
@@ -154,6 +164,7 @@ export interface RoomExistsResponse {
   exists: true;
   playerCount: number;
   status: RoomStatus;
+  locked: boolean;
 }
 
 /** POST /api/rooms */

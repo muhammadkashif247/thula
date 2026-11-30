@@ -1,8 +1,15 @@
 //! Room state and game-flow rules. Pure logic: no sockets, no timers.
 //! Methods return `ErrorPayload` for rule violations and push events into
 //! player channels; the caller (ws/timers) follows up with `timers::sync`.
+//!
+//! Two ids per seat: `guest_id` is the client's secret credential (only ever used as
+//! input); `id` is the server-generated public id that every outbound message carries.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use rand::Rng;
 use thulla_engine::{Card, EngineError, Game, Settings, TrickKind};
@@ -13,6 +20,8 @@ use thulla_protocol::{
 use tokio::{sync::mpsc::UnboundedSender, time::Instant};
 use uuid::Uuid;
 
+use crate::limits::Limits;
+
 pub const MAX_PLAYERS: usize = 10;
 pub const MIN_PLAYERS: usize = 3;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -20,6 +29,7 @@ pub const MAX_TARGET_POINTS: u8 = 50;
 pub const ALLOWED_TURN_SECONDS: [u8; 5] = [0, 7, 15, 30, 60];
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 6;
+const PUBLIC_ID_LEN: usize = 10;
 /// The only emoji reactions a player may send.
 pub const EMOJI_REACTIONS: [&str; 12] = [
     "😂", "🔥", "😡", "👏", "🤣", "😭", "🙏", "💀", "🥳", "👀", "😎", "🤡",
@@ -33,7 +43,10 @@ const SOUND_INTERVAL: Duration = Duration::from_millis(2000);
 /// A seat-holder. Seat == index in `Room::players`.
 #[derive(Debug)]
 pub struct Player {
+    /// Public id: what every outbound message carries.
     pub id: String,
+    /// Secret credential from `room:join`. Never sent to any client.
+    pub guest_id: String,
     pub name: String,
     pub connected: bool,
     /// Connection currently bound to this player (None when disconnected).
@@ -42,6 +55,10 @@ pub struct Player {
     pub total_penalty: u32,
     /// Bumped on every disconnect so stale host-transfer timers are ignored.
     pub disconnect_gen: u64,
+    /// When the seat last lost its connection (ghost removal clock).
+    pub disconnected_since: Option<Instant>,
+    /// Left mid-round: auto-played until the round ends, then removed.
+    pub left: bool,
     /// Last accepted chat line (rate limit).
     pub last_chat: Option<Instant>,
     /// Last accepted emoji reaction (rate limit, independent of chat).
@@ -56,10 +73,12 @@ pub struct TurnKey {
     pub seq: u64,
     pub seat: usize,
     pub disconnected: bool,
+    pub left: bool,
 }
 
 pub struct Room {
     pub(crate) code: String,
+    /// Public id of the host.
     pub(crate) host_id: String,
     pub(crate) settings: Settings,
     pub(crate) status: RoomStatus,
@@ -78,6 +97,18 @@ pub struct Room {
     pub(crate) idle_since: Option<Instant>,
     /// Pending "take cards" request: (asking seat, asked seat).
     pub(crate) take_request: Option<(usize, usize)>,
+    /// Guest ids removed by the host; they may not rejoin this room.
+    pub(crate) banned: BTreeSet<String>,
+    /// Host lock: new players cannot join.
+    pub(crate) locked: bool,
+    /// Delay before auto-playing a left player's turn.
+    pub(crate) left_autoplay: Duration,
+    /// A player has held a seat here; with none left the sweeper deletes the room.
+    pub(crate) seated_once: bool,
+    /// Set (under this room's lock) once the room is removed from the rooms map.
+    pub(crate) dead: bool,
+    /// Turn whose auto-play failed last time; a second failure on it stops re-arming.
+    pub(crate) failed_turn: Option<TurnKey>,
 }
 
 impl Room {
@@ -99,6 +130,12 @@ impl Room {
             timer_gen: 0,
             idle_since: Some(Instant::now()),
             take_request: None,
+            banned: BTreeSet::new(),
+            locked: false,
+            left_autoplay: Limits::default().left_autoplay,
+            seated_once: false,
+            dead: false,
+            failed_turn: None,
         }
     }
 
@@ -110,10 +147,15 @@ impl Room {
         self.players.len()
     }
 
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
     pub fn connected_count(&self) -> usize {
         self.players.iter().filter(|p| p.connected).count()
     }
 
+    /// Public id of the host.
     pub fn host_id(&self) -> &str {
         &self.host_id
     }
@@ -122,28 +164,42 @@ impl Room {
         &self.code
     }
 
-    /// True if the player is still disconnected from the disconnect that produced `gen`.
-    pub fn still_disconnected_since(&self, id: &str, gen: u64) -> bool {
+    /// Guest ids of every seated player (for registry cleanup).
+    pub fn guest_ids(&self) -> Vec<String> {
+        self.players.iter().map(|p| p.guest_id.clone()).collect()
+    }
+
+    /// True if the guest is still disconnected from the disconnect that produced `gen`.
+    pub fn still_disconnected_since(&self, guest_id: &str, gen: u64) -> bool {
         self.players
             .iter()
-            .any(|p| p.id == id && !p.connected && p.disconnect_gen == gen)
+            .any(|p| p.guest_id == guest_id && !p.connected && p.disconnect_gen == gen)
     }
 
-    pub fn has_player(&self, id: &str) -> bool {
-        self.index_of(id).is_some()
+    pub fn has_player(&self, guest_id: &str) -> bool {
+        self.index_of_guest(guest_id).is_some()
     }
 
-    fn index_of(&self, id: &str) -> Option<usize> {
-        self.players.iter().position(|p| p.id == id)
+    pub fn is_host_guest(&self, guest_id: &str) -> bool {
+        self.index_of_guest(guest_id)
+            .is_some_and(|s| self.players[s].id == self.host_id)
     }
 
-    fn seat_of(&self, id: &str) -> Result<usize, ErrorPayload> {
-        self.index_of(id)
+    fn index_of_guest(&self, guest_id: &str) -> Option<usize> {
+        self.players.iter().position(|p| p.guest_id == guest_id)
+    }
+
+    fn index_of_public(&self, public_id: &str) -> Option<usize> {
+        self.players.iter().position(|p| p.id == public_id)
+    }
+
+    fn seat_of(&self, guest_id: &str) -> Result<usize, ErrorPayload> {
+        self.index_of_guest(guest_id)
             .ok_or_else(|| ErrorPayload::new(ErrorCode::BadRequest, "you are not in this room"))
     }
 
-    fn require_host(&self, id: &str) -> Result<(), ErrorPayload> {
-        if self.host_id == id {
+    fn require_host(&self, guest_id: &str) -> Result<(), ErrorPayload> {
+        if self.is_host_guest(guest_id) {
             Ok(())
         } else {
             Err(ErrorPayload::new(
@@ -153,19 +209,12 @@ impl Room {
         }
     }
 
-    fn total_of(&self, id: &str) -> u32 {
-        self.players
-            .iter()
-            .find(|p| p.id == id)
-            .map_or(u32::MAX, |p| p.total_penalty)
-    }
-
     /// Unique display name: exact duplicates get " 2", " 3", ... (base truncated to fit 16 chars).
-    fn unique_name(&self, base: &str, exclude: Option<&str>) -> String {
+    fn unique_name(&self, base: &str, exclude_guest: Option<&str>) -> String {
         let taken = |n: &str| {
             self.players
                 .iter()
-                .any(|p| p.name == n && Some(p.id.as_str()) != exclude)
+                .any(|p| p.name == n && Some(p.guest_id.as_str()) != exclude_guest)
         };
         if !taken(base) {
             return base.to_string();
@@ -182,10 +231,28 @@ impl Room {
         unreachable!("unbounded suffix search always terminates")
     }
 
+    /// Random public id, unique in the room and never equal to a guest id in it.
+    fn new_public_id(&self, joining_guest: &str) -> String {
+        let mut rng = rand::thread_rng();
+        loop {
+            let candidate: String = (0..PUBLIC_ID_LEN)
+                .map(|_| CODE_ALPHABET[rng.gen_range(0..CODE_ALPHABET.len())] as char)
+                .collect();
+            let clash = candidate == joining_guest
+                || self
+                    .players
+                    .iter()
+                    .any(|p| p.id == candidate || p.guest_id == candidate);
+            if !clash {
+                return candidate;
+            }
+        }
+    }
+
     // ----- lobby operations -------------------------------------------------
 
     /// First join creates the seat (and becomes host if none). Same guestId rejoins its seat.
-    /// Joins during `playing` are only accepted for an existing guestId.
+    /// Joins during `playing` are only accepted for an existing, not-left guestId.
     pub fn join(
         &mut self,
         guest_id: &str,
@@ -193,21 +260,47 @@ impl Room {
         tx: UnboundedSender<ServerMessage>,
         conn_id: Uuid,
     ) -> Result<(), ErrorPayload> {
-        if let Some(idx) = self.index_of(guest_id) {
+        if self.dead {
+            return Err(ErrorPayload::new(ErrorCode::RoomNotFound, "no such room"));
+        }
+        if self.banned.contains(guest_id) {
+            return Err(ErrorPayload::new(
+                ErrorCode::Kicked,
+                "You were removed from this room",
+            ));
+        }
+        if let Some(idx) = self.index_of_guest(guest_id) {
+            if self.players[idx].left {
+                return Err(ErrorPayload::new(
+                    ErrorCode::GameInProgress,
+                    "a round is in progress",
+                ));
+            }
             let display = if self.players[idx].name == name {
                 None
             } else {
                 Some(self.unique_name(name, Some(guest_id)))
             };
             let p = &mut self.players[idx];
+            // A second tab takes the seat; the old connection is told it lost the seat.
+            if let Some(old) = p.sender.take() {
+                let _ = old.send(ServerMessage::Error(ErrorPayload::new(
+                    ErrorCode::OtherTab,
+                    "You joined from another tab",
+                )));
+            }
             p.connected = true;
             p.conn_id = Some(conn_id);
             p.sender = Some(tx);
+            p.disconnected_since = None;
             if let Some(n) = display {
                 p.name = n;
             }
             self.recover_host();
             return Ok(());
+        }
+        if self.locked {
+            return Err(ErrorPayload::new(ErrorCode::RoomLocked, "This room is locked"));
         }
         if self.status == RoomStatus::Playing {
             return Err(ErrorPayload::new(
@@ -218,22 +311,27 @@ impl Room {
         if self.players.len() >= MAX_PLAYERS {
             return Err(ErrorPayload::new(ErrorCode::RoomFull, "room is full"));
         }
+        let public_id = self.new_public_id(guest_id);
         let unique = self.unique_name(name, None);
         self.players.push(Player {
-            id: guest_id.to_string(),
+            id: public_id.clone(),
+            guest_id: guest_id.to_string(),
             name: unique,
             connected: true,
             conn_id: Some(conn_id),
             sender: Some(tx),
             total_penalty: 0,
             disconnect_gen: 0,
+            disconnected_since: None,
+            left: false,
             last_chat: None,
             last_emoji: None,
             last_sound: None,
         });
         if self.host_id.is_empty() {
-            self.host_id = guest_id.to_string();
+            self.host_id = public_id;
         }
+        self.seated_once = true;
         self.recover_host();
         Ok(())
     }
@@ -249,17 +347,17 @@ impl Room {
         }
     }
 
-    /// True if `conn_id` is the live connection bound to this player (not a stale tab).
+    /// True if `conn_id` is the live connection bound to this guest (not a stale tab).
     pub fn is_active_conn(&self, guest_id: &str, conn_id: Uuid) -> bool {
         self.players
             .iter()
-            .any(|p| p.id == guest_id && p.conn_id == Some(conn_id))
+            .any(|p| p.guest_id == guest_id && p.conn_id == Some(conn_id))
     }
 
     /// Marks the player disconnected if `conn_id` is still their live connection.
     /// Returns the new disconnect generation when a change was made.
     pub fn mark_disconnected(&mut self, guest_id: &str, conn_id: Uuid) -> Option<u64> {
-        let idx = self.index_of(guest_id)?;
+        let idx = self.index_of_guest(guest_id)?;
         let p = &mut self.players[idx];
         if p.conn_id != Some(conn_id) {
             return None;
@@ -268,6 +366,7 @@ impl Room {
         p.conn_id = None;
         p.sender = None;
         p.disconnect_gen += 1;
+        p.disconnected_since = Some(Instant::now());
         Some(p.disconnect_gen)
     }
 
@@ -288,6 +387,82 @@ impl Room {
         }
     }
 
+    /// Who takes the host role when the current host goes away: the first connected,
+    /// non-left player by seat order, else the first remaining seat. "" if nobody is left.
+    /// Preference: connected and not left, then connected, then not left, then any seat.
+    /// A host picked while offline is handed over by `recover_host` when someone rejoins.
+    fn pick_host(&self, leaving_public_id: &str) -> String {
+        let others: Vec<&Player> = self
+            .players
+            .iter()
+            .filter(|p| p.id != leaving_public_id)
+            .collect();
+        others
+            .iter()
+            .find(|p| p.connected && !p.left)
+            .or_else(|| others.iter().find(|p| p.connected))
+            .or_else(|| others.iter().find(|p| !p.left))
+            .or_else(|| others.first())
+            .map(|p| p.id.clone())
+            .unwrap_or_default()
+    }
+
+    /// Removes a seat outright (kick, ghost sweep, lobby leave, end-of-round removal).
+    /// Returns the removed guest id so the caller can drop its registry entry.
+    fn remove_seat(&mut self, idx: usize) -> String {
+        let removed = self.players.remove(idx);
+        if self.host_id == removed.id {
+            self.host_id = self.pick_host(&removed.id);
+        }
+        removed.guest_id
+    }
+
+    /// `room:leave`. Lobby/roundOver/gameOver: the seat is removed. Playing: the seat stays
+    /// as `left` (auto-played, removed when the round ends). The host role moves at once.
+    pub fn leave(&mut self, guest_id: &str) -> Result<(), ErrorPayload> {
+        let idx = self.seat_of(guest_id)?;
+        if self.status != RoomStatus::Playing {
+            self.remove_seat(idx);
+            return Ok(());
+        }
+        let public_id = self.players[idx].id.clone();
+        if self.host_id == public_id {
+            self.host_id = self.pick_host(&public_id);
+        }
+        let p = &mut self.players[idx];
+        p.left = true;
+        p.connected = false;
+        p.conn_id = None;
+        p.sender = None;
+        p.disconnected_since = Some(Instant::now());
+        if self.take_request.is_some_and(|(a, b)| a == idx || b == idx) {
+            self.take_request = None;
+        }
+        Ok(())
+    }
+
+    /// Removes disconnected seats past `ttl` in lobby/roundOver/gameOver. Playing rooms keep
+    /// their seats (auto-play moves the game). Returns the removed guest ids.
+    pub fn sweep_ghosts(&mut self, now: Instant, ttl: Duration) -> Vec<String> {
+        if self.status == RoomStatus::Playing {
+            return Vec::new();
+        }
+        let mut gone = Vec::new();
+        let mut idx = self.players.len();
+        while idx > 0 {
+            idx -= 1;
+            let p = &self.players[idx];
+            let stale = !p.connected
+                && !p.left
+                && p.disconnected_since
+                    .is_some_and(|t| now.saturating_duration_since(t) >= ttl);
+            if stale {
+                gone.push(self.remove_seat(idx));
+            }
+        }
+        gone
+    }
+
     /// Any joined player can chat; the message is broadcast to the room and not stored.
     /// Lines over the rate limit are dropped silently.
     pub fn chat(&mut self, guest_id: &str, text: &str) -> Result<(), ErrorPayload> {
@@ -306,7 +481,7 @@ impl Room {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
         self.broadcast(&ServerMessage::ChatMessage(ChatMessage {
-            player_id: guest_id.to_string(),
+            player_id: self.players[seat].id.clone(),
             text: text.to_string(),
             at,
         }));
@@ -324,7 +499,7 @@ impl Room {
             return Ok(());
         }
         self.broadcast(&ServerMessage::Emoji(EmojiSent {
-            player_id: guest_id.to_string(),
+            player_id: self.players[seat].id.clone(),
             emoji: emoji.to_string(),
         }));
         Ok(())
@@ -341,14 +516,15 @@ impl Room {
             return Ok(());
         }
         self.broadcast(&ServerMessage::SoundPlayed(SoundPlayed {
-            player_id: guest_id.to_string(),
+            player_id: self.players[seat].id.clone(),
             sound_id: sound_id.to_string(),
         }));
         Ok(())
     }
 
-    /// Host-only, not during play.
-    pub fn kick(&mut self, by: &str, target: &str) -> Result<(), ErrorPayload> {
+    /// Host-only, not during play. `target_public_id` is the victim's public id. The victim
+    /// is told KICKED, banned from this room, and their seat removed. Returns their guest id.
+    pub fn kick(&mut self, by: &str, target_public_id: &str) -> Result<String, ErrorPayload> {
         self.require_host(by)?;
         if self.status == RoomStatus::Playing {
             return Err(ErrorPayload::new(
@@ -356,14 +532,15 @@ impl Room {
                 "cannot kick during a round",
             ));
         }
-        if target == by {
+        let me = self.seat_of(by)?;
+        if self.players[me].id == target_public_id {
             return Err(ErrorPayload::new(
                 ErrorCode::BadRequest,
                 "cannot kick yourself",
             ));
         }
         let idx = self
-            .index_of(target)
+            .index_of_public(target_public_id)
             .ok_or_else(|| ErrorPayload::new(ErrorCode::BadRequest, "no such player"))?;
         if let Some(tx) = &self.players[idx].sender {
             let _ = tx.send(ServerMessage::Error(ErrorPayload::new(
@@ -371,7 +548,14 @@ impl Room {
                 "You were removed by the host",
             )));
         }
-        self.players.remove(idx);
+        self.banned.insert(self.players[idx].guest_id.clone());
+        Ok(self.remove_seat(idx))
+    }
+
+    /// Host-only. Lock or unlock the room against new players.
+    pub fn set_locked(&mut self, by: &str, locked: bool) -> Result<(), ErrorPayload> {
+        self.require_host(by)?;
+        self.locked = locked;
         Ok(())
     }
 
@@ -503,11 +687,13 @@ impl Room {
     }
 
     /// Seat whose cards `seat` may ask to take now (nothing pending; the engine checks the credit).
+    /// A target who left mid-round can never answer, so it is never offered.
     fn take_target(&self, seat: usize) -> Option<usize> {
         if self.status != RoomStatus::Playing || self.take_request.is_some() {
             return None;
         }
-        self.game.as_ref()?.take_target(seat)
+        let target = self.game.as_ref()?.take_target(seat)?;
+        (!self.players[target].left).then_some(target)
     }
 
     pub fn request_take(&mut self, guest_id: &str) -> Result<(), ErrorPayload> {
@@ -567,7 +753,22 @@ impl Room {
         allowed.then(|| id.to_string())
     }
 
-    /// Applies penalties, records lastRound, and moves to roundOver or gameOver.
+    /// Lowest total wins; ties go to the earlier finisher. Only seats still in the room count.
+    fn lowest_total(&self, finish_ids: &[String]) -> Option<String> {
+        self.players
+            .iter()
+            .min_by_key(|p| {
+                let pos = finish_ids
+                    .iter()
+                    .position(|f| *f == p.id)
+                    .unwrap_or(usize::MAX);
+                (p.total_penalty, pos)
+            })
+            .map(|p| p.id.clone())
+    }
+
+    /// Applies penalties, records lastRound, removes seats that left mid-round, then moves to
+    /// roundOver, or gameOver when a total reached the target or fewer than 3 seats remain.
     fn finish_round(&mut self) {
         let Some(game) = self.game.take() else {
             return;
@@ -597,12 +798,17 @@ impl Room {
         });
 
         let target = u32::from(self.settings.target_points);
-        if self.players.iter().any(|p| p.total_penalty >= target) {
-            self.winner_id = finish_ids
-                .iter()
-                .enumerate()
-                .min_by_key(|&(pos, id)| (self.total_of(id), pos))
-                .map(|(_, id)| id.clone());
+        let over_target = self.players.iter().any(|p| p.total_penalty >= target);
+        // Penalties are booked; now drop the seats that left mid-round.
+        let mut idx = self.players.len();
+        while idx > 0 {
+            idx -= 1;
+            if self.players[idx].left {
+                self.remove_seat(idx);
+            }
+        }
+        if over_target || self.players.len() < MIN_PLAYERS {
+            self.winner_id = self.lowest_total(&finish_ids);
             self.status = RoomStatus::GameOver;
         } else {
             self.status = RoomStatus::RoundOver;
@@ -611,8 +817,11 @@ impl Room {
 
     // ----- views and broadcast -----------------------------------------------
 
+    /// Personalised view for the guest `viewer` (their secret guest id, never sent out).
+    /// `you` is the viewer's public id.
     pub fn view_for(&self, viewer: &str) -> RoomView {
         let game = self.game.as_ref();
+        let viewer_seat = self.index_of_guest(viewer);
         let players = self
             .players
             .iter()
@@ -625,11 +834,14 @@ impl Room {
                 card_count: game.map_or(0, |g| g.hand_len(seat)),
                 out: game.is_some_and(|g| g.is_out(seat)),
                 total_penalty: p.total_penalty,
+                left: p.left,
             })
             .collect();
         RoomView {
             code: self.code.clone(),
-            you: viewer.to_string(),
+            you: viewer_seat
+                .map(|s| self.players[s].id.clone())
+                .unwrap_or_default(),
             host_id: self.host_id.clone(),
             status: self.status,
             settings: self.settings.clone(),
@@ -657,10 +869,10 @@ impl Room {
                 from: self.players[from].id.clone(),
                 to: self.players[to].id.clone(),
             }),
-            can_take_from: self
-                .index_of(viewer)
+            can_take_from: viewer_seat
                 .and_then(|s| self.take_target(s))
                 .map(|t| self.players[t].id.clone()),
+            locked: self.locked,
         }
     }
 
@@ -690,7 +902,7 @@ impl Room {
     pub fn broadcast_state(&self) {
         for (seat, p) in self.players.iter().enumerate() {
             if let Some(tx) = &p.sender {
-                let _ = tx.send(ServerMessage::RoomState(self.view_for(&p.id)));
+                let _ = tx.send(ServerMessage::RoomState(self.view_for(&p.guest_id)));
                 let _ = tx.send(ServerMessage::HandUpdate(self.hand_for(seat)));
             }
         }
@@ -704,6 +916,7 @@ impl Room {
             seq: self.turn_seq,
             seat,
             disconnected: !self.players[seat].connected,
+            left: self.players[seat].left,
         })
     }
 
@@ -765,6 +978,7 @@ pub fn generate_code() -> String {
         .collect()
 }
 
+
 #[cfg(test)]
 mod tests {
     use thulla_engine::Suit;
@@ -803,6 +1017,11 @@ mod tests {
         room.join(id, name, tx, Uuid::new_v4()).map(|()| rx)
     }
 
+    /// Public id of the seat with this guest id.
+    fn pid(room: &Room, guest: &str) -> String {
+        room.players[room.index_of_guest(guest).expect("seated")].id.clone()
+    }
+
     fn code(e: Result<(), ErrorPayload>) -> ErrorCode {
         e.expect_err("expected an error").code
     }
@@ -830,7 +1049,7 @@ mod tests {
         join(&mut room, "a", "Asha").unwrap();
         join(&mut room, "b", "Asha").unwrap();
         join(&mut room, "c", "Asha").unwrap();
-        assert_eq!(room.host_id(), "a");
+        assert_eq!(room.host_id(), pid(&room, "a"));
         let names: Vec<_> = room.players.iter().map(|p| p.name.clone()).collect();
         assert_eq!(names, ["Asha", "Asha 2", "Asha 3"]);
     }
@@ -858,11 +1077,11 @@ mod tests {
     fn rejoin_keeps_seat_and_join_during_play_is_limited() {
         let mut room = new_room();
         join_n(&mut room, 3);
-        let before = room.index_of("g1");
+        let before = room.index_of_guest("g1");
         let (tx, _rx) = mpsc::unbounded_channel();
         room.mark_disconnected("g1", room.players[1].conn_id.unwrap());
         room.join("g1", "P1", tx, Uuid::new_v4()).unwrap();
-        assert_eq!(room.index_of("g1"), before);
+        assert_eq!(room.index_of_guest("g1"), before);
         assert!(room.players[1].connected);
 
         room.start("g0", 7).unwrap();
@@ -901,15 +1120,18 @@ mod tests {
     fn kick_rules() {
         let mut room = new_room();
         join_n(&mut room, 4);
-        assert_eq!(code(room.kick("g1", "g2")), ErrorCode::NotHost);
-        assert_eq!(code(room.kick("g0", "g0")), ErrorCode::BadRequest);
-        assert_eq!(code(room.kick("g0", "nobody")), ErrorCode::BadRequest);
-        room.kick("g0", "g3").unwrap();
+        let (g2, g3) = (pid(&room, "g2"), pid(&room, "g3"));
+        assert_eq!(code(room.kick("g1", &g2).map(|_| ())), ErrorCode::NotHost);
+        assert_eq!(code(room.kick("g0", &pid(&room, "g0")).map(|_| ())), ErrorCode::BadRequest);
+        assert_eq!(code(room.kick("g0", "nobody").map(|_| ())), ErrorCode::BadRequest);
+        // Guest ids are not player ids: kicking by guest id finds nobody.
+        assert_eq!(code(room.kick("g0", "g3").map(|_| ())), ErrorCode::BadRequest);
+        assert_eq!(room.kick("g0", &g3).unwrap(), "g3", "returns the removed guest id");
         assert_eq!(room.player_count(), 3);
         assert!(!room.has_player("g3"));
 
         room.start("g0", 1).unwrap();
-        assert_eq!(code(room.kick("g0", "g2")), ErrorCode::GameInProgress);
+        assert_eq!(code(room.kick("g0", &g2).map(|_| ())), ErrorCode::GameInProgress);
     }
 
     #[test]
@@ -922,13 +1144,13 @@ mod tests {
         let g1_conn = room.players[1].conn_id.unwrap();
         room.mark_disconnected("g1", g1_conn);
         assert!(room.transfer_host());
-        assert_eq!(room.host_id(), "g2");
+        assert_eq!(room.host_id(), pid(&room, "g2"));
         // Host transfer never picks a disconnected player.
         assert!(room
             .players
             .iter()
             .filter(|p| p.connected)
-            .all(|p| p.id != "g0"));
+            .all(|p| p.guest_id != "g0"));
     }
 
     #[test]
@@ -938,7 +1160,7 @@ mod tests {
         room.mark_disconnected("g0", room.players[0].conn_id.unwrap());
         room.mark_disconnected("g1", room.players[1].conn_id.unwrap());
         assert!(!room.transfer_host());
-        assert_eq!(room.host_id(), "g0");
+        assert_eq!(room.host_id(), pid(&room, "g0"));
     }
 
     #[test]
@@ -998,8 +1220,8 @@ mod tests {
         room.start("g0", 42).unwrap();
         let turn = room.current_turn_seat().unwrap();
         let other = (turn + 1) % 3;
-        let turn_id = room.players[turn].id.clone();
-        let other_id = room.players[other].id.clone();
+        let turn_id = room.players[turn].guest_id.clone();
+        let other_id = room.players[other].guest_id.clone();
         let some_card = room.game.as_ref().unwrap().hand(other)[0];
         assert_eq!(
             code(room.play(&other_id, some_card, None)),
@@ -1064,13 +1286,13 @@ mod tests {
         let mut room = new_room();
         join_n(&mut room, 3);
         room.mark_disconnected("g0", room.players[0].conn_id.unwrap());
-        assert_eq!(room.host_id(), "g0", "host is kept until the grace period");
+        assert_eq!(room.host_id(), pid(&room, "g0"), "host is kept until the grace period");
         // g1 comes back while the host is still away: the host role moves to g1.
         join(&mut room, "g1", "P1").unwrap();
-        assert_eq!(room.host_id(), "g1");
+        assert_eq!(room.host_id(), pid(&room, "g1"));
         // The original host returning does not take the role back.
         join(&mut room, "g0", "P0").unwrap();
-        assert_eq!(room.host_id(), "g1");
+        assert_eq!(room.host_id(), pid(&room, "g1"));
     }
 
     #[test]
@@ -1079,7 +1301,8 @@ mod tests {
         let _host = join(&mut room, "g0", "P0").unwrap();
         let mut victim = join(&mut room, "g1", "P1").unwrap();
         join(&mut room, "g2", "P2").unwrap();
-        room.kick("g0", "g1").unwrap();
+        let victim_pid = pid(&room, "g1");
+        room.kick("g0", &victim_pid).unwrap();
         assert!(!room.has_player("g1"));
         match victim.try_recv() {
             Ok(ServerMessage::Error(e)) => {
@@ -1168,7 +1391,7 @@ mod tests {
             false,
         ));
         let (t, n) = (0, 1);
-        let (t_id, n_id) = (room.players[t].id.clone(), room.players[n].id.clone());
+        let (t_id, n_id) = (room.players[t].guest_id.clone(), room.players[n].guest_id.clone());
         room.play_seat(0, c(Suit::H, 9), None).unwrap();
         room.play_seat(1, c(Suit::S, 3), None).unwrap();
         assert_eq!(room.current_turn_seat(), Some(t));
@@ -1198,5 +1421,186 @@ mod tests {
         assert_eq!(room.current_turn_seat(), Some(t));
         // The credit was used up: no immediate second take.
         assert_eq!(code(room.request_take(&t_id)), ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn view_never_leaks_guest_ids() {
+        let mut room = new_room();
+        join_n(&mut room, 3);
+        // A guest id that equals another player's public id is just an unknown guest.
+        let spoof = pid(&room, "g1");
+        assert!(join(&mut room, &spoof, "Spoof").is_ok());
+        assert_eq!(room.player_count(), 4, "spoof gets a seat of its own");
+        assert_ne!(pid(&room, &spoof), pid(&room, "g1"));
+        room.kick("g0", &pid(&room, &spoof)).unwrap();
+        room.start("g0", 9).unwrap();
+        let guests = ["g0", "g1", "g2"];
+        for viewer in guests {
+            let view = room.view_for(viewer);
+            assert_eq!(view.you, pid(&room, viewer));
+            assert_eq!(view.you.len(), PUBLIC_ID_LEN);
+            assert!(!guests.contains(&view.you.as_str()));
+            let json = serde_json::to_string(&view).unwrap();
+            for guest in guests {
+                assert!(!json.contains(&format!("\"{guest}\"")), "guest id {guest} leaked");
+            }
+        }
+        let view = room.view_for("g0");
+        assert!(view.players.iter().all(|p| !guests.contains(&p.id.as_str())));
+        assert!(!guests.contains(&view.host_id.as_str()));
+    }
+
+    #[test]
+    fn leave_in_lobby_removes_seat_and_passes_host() {
+        let mut room = new_room();
+        join_n(&mut room, 3);
+        room.leave("g0").unwrap();
+        assert!(!room.has_player("g0"));
+        assert_eq!(room.player_count(), 2);
+        assert_eq!(room.host_id(), pid(&room, "g1"));
+        assert_eq!(code(room.leave("g0")), ErrorCode::BadRequest, "already gone");
+    }
+
+    #[test]
+    fn leave_mid_round_marks_left_and_removes_at_round_end() {
+        let mut room = new_room();
+        join_n(&mut room, 5);
+        room.start("g0", 11).unwrap();
+        room.leave("g0").unwrap(); // the host leaves mid-round
+        assert_ne!(room.host_id(), pid(&room, "g0"), "host passes at once");
+        room.leave("g2").unwrap();
+        let seat = room.index_of_guest("g2").unwrap();
+        assert!(room.players[seat].left && !room.players[seat].connected);
+        assert_eq!(room.player_count(), 5, "left seats stay while playing");
+        assert_eq!(code(join(&mut room, "g2", "P2").map(|_| ())), ErrorCode::GameInProgress);
+        room.finish_round();
+        assert!(!room.has_player("g2"), "left seat removed when the round ends");
+        assert!(!room.has_player("g0"), "left host removed too");
+        assert_eq!(room.player_count(), 3);
+        assert_eq!(room.status(), RoomStatus::RoundOver);
+    }
+
+    #[test]
+    fn too_few_seats_after_round_end_is_game_over() {
+        let mut room = new_room();
+        join_n(&mut room, 3);
+        room.start("g0", 12).unwrap();
+        room.leave("g2").unwrap();
+        room.finish_round();
+        assert_eq!(room.player_count(), 2);
+        assert_eq!(room.status(), RoomStatus::GameOver);
+        assert_eq!(room.winner_id, Some(pid(&room, "g0")), "lowest total among the remaining");
+    }
+
+    #[test]
+    fn lock_blocks_new_players_but_not_seated_ones_and_kick_bans() {
+        let mut room = new_room();
+        join_n(&mut room, 3);
+        assert_eq!(code(room.set_locked("g1", true)), ErrorCode::NotHost);
+        room.set_locked("g0", true).unwrap();
+        assert!(room.locked());
+        assert_eq!(
+            code(join(&mut room, "newcomer", "New").map(|_| ())),
+            ErrorCode::RoomLocked
+        );
+        assert!(join(&mut room, "g1", "P1").is_ok(), "seated players can always reconnect");
+        room.set_locked("g0", false).unwrap();
+        let victim = pid(&room, "g2");
+        room.kick("g0", &victim).unwrap();
+        assert_eq!(code(join(&mut room, "g2", "P2").map(|_| ())), ErrorCode::Kicked);
+        assert_eq!(code(join(&mut room, "g2", "P2").map(|_| ())), ErrorCode::Kicked);
+    }
+
+    #[test]
+    fn ghost_seats_are_removed_after_ttl_outside_play_only() {
+        let ttl = Duration::from_secs(120);
+        let mut room = new_room();
+        join_n(&mut room, 3);
+        room.mark_disconnected("g0", room.players[0].conn_id.unwrap());
+        let early = Instant::now() + Duration::from_secs(60);
+        assert!(room.sweep_ghosts(early, ttl).is_empty(), "not stale yet");
+        let later = Instant::now() + ttl;
+        assert_eq!(room.sweep_ghosts(later, ttl), vec!["g0".to_string()]);
+        assert_eq!(room.player_count(), 2);
+        assert_eq!(room.host_id(), pid(&room, "g1"), "ghost host passes on removal");
+
+        let mut playing = new_room();
+        join_n(&mut playing, 3);
+        playing.start("g0", 4).unwrap();
+        playing.mark_disconnected("g2", playing.players[2].conn_id.unwrap());
+        assert!(playing.sweep_ghosts(later, ttl).is_empty(), "playing rooms keep ghosts");
+        assert_eq!(playing.player_count(), 3);
+    }
+
+    #[test]
+    fn take_from_a_player_who_left_mid_round_is_refused() {
+        let mut room = new_room();
+        join_n(&mut room, 4);
+        room.status = RoomStatus::Playing;
+        room.game = Some(Game::from_hands(
+            vec![
+                vec![c(Suit::H, 9), c(Suit::C, 2)],
+                vec![c(Suit::S, 3), c(Suit::D, 7), c(Suit::D, 8)],
+                vec![c(Suit::H, 4), c(Suit::C, 5)],
+                vec![c(Suit::H, 6), c(Suit::C, 8)],
+            ],
+            vec![],
+            &Settings::default(),
+            1,
+            0,
+            false,
+        ));
+        let (t_id, n_id) = (room.players[0].guest_id.clone(), room.players[1].guest_id.clone());
+        room.play_seat(0, c(Suit::H, 9), None).unwrap();
+        room.play_seat(1, c(Suit::S, 3), None).unwrap();
+        // Seat 1 is the take target, then leaves before answering.
+        assert!(room.take_target(0).is_some());
+        room.leave(&n_id).unwrap();
+        assert_eq!(code(room.request_take(&t_id)), ErrorCode::BadRequest);
+        assert_eq!(room.view_for(&t_id).can_take_from, None);
+    }
+
+    #[test]
+    fn join_on_a_dead_room_is_room_not_found() {
+        let mut room = new_room();
+        join_n(&mut room, 1);
+        room.dead = true;
+        assert_eq!(
+            code(join(&mut room, "late", "Late").map(|_| ())),
+            ErrorCode::RoomNotFound
+        );
+        assert_eq!(code(join(&mut room, "g0", "P0").map(|_| ())), ErrorCode::RoomNotFound);
+    }
+
+    #[test]
+    fn failed_join_leaves_the_seated_player_connected() {
+        let mut room = new_room();
+        join_n(&mut room, 3);
+        room.set_locked("g0", true).unwrap();
+        let conn = room.players[0].conn_id.expect("bound");
+        assert_eq!(code(join(&mut room, "late", "Late").map(|_| ())), ErrorCode::RoomLocked);
+        assert!(room.is_active_conn("g0", conn));
+        assert!(room.players[0].connected);
+    }
+
+    #[test]
+    fn host_pick_prefers_connected_then_not_left_then_any() {
+        let mut room = new_room();
+        join_n(&mut room, 4);
+        let leaving = pid(&room, "g0");
+        // Offline, not left: the first such seat wins over the left one.
+        room.players[1].connected = false;
+        room.players[2].connected = false;
+        room.players[2].left = true;
+        room.players[3].connected = false;
+        assert_eq!(room.pick_host(&leaving), pid(&room, "g1"));
+        // A connected seat (even if left) beats offline seats.
+        room.players[2].connected = true;
+        assert_eq!(room.pick_host(&leaving), pid(&room, "g2"));
+        // Nobody connected and only left seats remain: any seat is still chosen.
+        room.players[1].left = true;
+        room.players[2].connected = false;
+        room.players[3].left = true;
+        assert_eq!(room.pick_host(&leaving), pid(&room, "g1"));
     }
 }

@@ -38,6 +38,7 @@ export default function Seat({ player, at, isMe, isTurn, hit, bubble, emoji, sou
     <div
       className={`absolute z-20 flex w-[4.6rem] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-0.5 transition-opacity ${
         player.out ? 'opacity-50' : ''
+      } ${player.left ? 'opacity-40 grayscale' : ''
       } ${hit ? 'animate-shake' : ''}`}
       style={{ left: `${at.x}%`, top: `${at.y}%` }}
       data-testid="seat"
@@ -87,6 +88,7 @@ export default function Seat({ player, at, isMe, isTurn, hit, bubble, emoji, sou
       </div>
       <span className={`max-w-full truncate rounded-full px-1.5 text-[11px] font-semibold ${isTurn ? 'bg-amber-400 text-felt-950' : 'bg-black/45'}`}>
         {isMe ? 'You' : player.name}
+        {player.left && <span className="ml-1 text-slate-300">Left</span>}
         {player.totalPenalty > 0 && <span className="ml-1 text-rose-300">{player.totalPenalty}</span>}
       </span>
     </div>

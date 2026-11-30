@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use thulla_server::{routes::AppState, serve_with_web, sounds, timers, web};
+use thulla_server::{routes::AppState, serve_with_web, sounds, web, Limits};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -37,8 +37,8 @@ async fn main() -> anyhow::Result<()> {
         "thulla-server listening"
     );
 
-    let state = AppState::new(sounds);
-    timers::spawn_cleanup(state.rooms.clone());
+    // serve_with_web starts the room sweeper itself.
+    let state = AppState::with_limits(sounds, Limits::from_env());
     serve_with_web(listener, state, web_dist.as_deref()).await?;
     Ok(())
 }

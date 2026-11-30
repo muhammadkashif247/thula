@@ -1,6 +1,7 @@
-import type { ClientMessage, ErrorCode, RoomView, ServerMessage } from '@thulla/shared-types';
+import type { ClientMessage, ErrorCode, ServerMessage } from '@thulla/shared-types';
 import { useStore } from '../store';
 import { playSound } from './sounds';
+import { cancelRoundSounds, playRoundSounds } from './roundSounds';
 
 export interface JoinParams {
   code: string;
@@ -11,7 +12,7 @@ export interface JoinParams {
 /** Errors that mean "stop retrying" at any time. */
 const FATAL: ReadonlySet<ErrorCode> = new Set(['ROOM_NOT_FOUND', 'KICKED', 'OTHER_TAB']);
 /** Errors that mean "stop retrying" only during the join handshake. */
-const JOIN_FATAL: ReadonlySet<ErrorCode> = new Set(['ROOM_FULL', 'GAME_IN_PROGRESS', 'BAD_NAME']);
+const JOIN_FATAL: ReadonlySet<ErrorCode> = new Set(['ROOM_FULL', 'ROOM_LOCKED', 'GAME_IN_PROGRESS', 'BAD_NAME']);
 const PING_MS = 20_000;
 /** No inbound traffic for this long means the connection is half-open (the server pongs every ping). */
 const SILENT_MS = 45_000;
@@ -25,24 +26,6 @@ function wsUrl(): string {
 }
 
 let current: ThullaSocket | null = null;
-/** Pending round-end cat laugh; cleared when the socket shuts down. */
-let catLaughTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** Everyone hears these: a player getting out plays 7 crore, the round's loser gets the cat laugh. */
-function playRoundSounds(prev: RoomView | null, next: RoomView): void {
-  if (!prev || prev.code !== next.code || prev.round !== next.round || prev.status !== 'playing') return;
-  const roundEnded = next.status !== 'playing';
-  const loser = roundEnded ? next.lastRound?.bhabhiId : undefined;
-  const wasOut = new Set(prev.players.filter((p) => p.out).map((p) => p.id));
-  if (next.players.some((p) => p.out && !wasOut.has(p.id) && p.id !== loser)) playSound('sat-crore');
-  if (loser) {
-    if (catLaughTimer !== null) clearTimeout(catLaughTimer);
-    catLaughTimer = setTimeout(() => {
-      catLaughTimer = null;
-      playSound('cat-laugh');
-    }, 1500); // after 7 crore finishes
-  }
-}
 
 /** Sends through the currently active socket. Returns false if not connected. */
 export function sendMessage(msg: ClientMessage): boolean {
@@ -125,6 +108,12 @@ export class ThullaSocket {
         const code = msg.payload.code;
         if (FATAL.has(code) || (!this.joined && JOIN_FATAL.has(code))) this.giveUp();
       }
+      if (msg.type === 'room:left') {
+        // Stop first so the socket close that follows is not treated as a drop.
+        this.giveUp();
+        useStore.getState().reset();
+        useStore.setState({ leftRoom: true });
+      }
     };
 
     ws.onclose = () => {
@@ -195,10 +184,7 @@ export class ThullaSocket {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (catLaughTimer !== null) {
-      clearTimeout(catLaughTimer);
-      catLaughTimer = null;
-    }
+    cancelRoundSounds();
     const ws = this.ws;
     this.ws = null;
     ws?.close();

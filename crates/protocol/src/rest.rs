@@ -26,6 +26,7 @@ pub struct RoomExistsResponse {
     pub exists: bool,
     pub player_count: usize,
     pub status: RoomStatus,
+    pub locked: bool,
 }
 
 /// `POST /api/rooms`
