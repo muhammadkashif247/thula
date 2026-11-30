@@ -1,0 +1,13 @@
+# Local test of the single-container image (the same one Render runs).
+#   docker compose -f docker-compose.single.yml up --build
+# Then open http://localhost:8080
+services:
+  thulla:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:10000"
+    environment:
+      RUST_LOG: info
+    restart: unless-stopped

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use thulla_server::{routes::AppState, serve, sounds, timers};
+use thulla_server::{routes::AppState, serve_with_web, sounds, timers, web};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -21,13 +21,24 @@ async fn main() -> anyhow::Result<()> {
         Ok(p) => p.parse().with_context(|| format!("invalid PORT {p:?}"))?,
         Err(_) => 8080,
     };
+    // WEB_DIST: serve the built React app too (single-container deploy).
+    let web_dist = match std::env::var("WEB_DIST") {
+        Ok(dir) if !dir.is_empty() => Some(web::resolve_dist(&dir)?),
+        _ => None,
+    };
+
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .with_context(|| format!("binding port {port}"))?;
-    tracing::info!(port, sounds = sounds.len(), "thulla-server listening");
+    tracing::info!(
+        port,
+        sounds = sounds.len(),
+        web_dist = ?web_dist,
+        "thulla-server listening"
+    );
 
     let state = AppState::new(sounds);
     timers::spawn_cleanup(state.rooms.clone());
-    serve(listener, state).await?;
+    serve_with_web(listener, state, web_dist.as_deref()).await?;
     Ok(())
 }

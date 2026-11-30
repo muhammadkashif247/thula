@@ -1,0 +1,15 @@
+# Render Blueprint: one free web service running the single-container image.
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: thulla
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: RUST_LOG
+        value: info

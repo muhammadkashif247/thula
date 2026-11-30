@@ -36,6 +36,35 @@ docker compose up --build
 
 Then open **http://localhost:8080**. (`just up` does the same, `just down` stops it.)
 
+## Deploy to Render (free)
+
+The root `Dockerfile` builds one image that runs the Rust server and serves the React
+app on the same port, so a single free Render web service is enough. `render.yaml`
+describes that service.
+
+To test the same image locally: `docker compose -f docker-compose.single.yml up --build`,
+then open http://localhost:8080.
+
+**Dashboard:**
+
+1. Push this repo to GitHub.
+2. In the Render Dashboard, click **New → Blueprint** and pick the repo. Render detects `render.yaml`.
+3. Click **Apply**. Render builds the image and deploys. Later pushes to `main` deploy automatically.
+
+**CLI alternative:**
+
+```sh
+brew install render
+render login
+render services create --help    # create the service from render.yaml (check flags for your CLI version)
+render deploys create <service-id> --wait
+```
+
+**Free plan limits:**
+
+- The service sleeps after 15 minutes without traffic. The first load after a sleep takes about a minute.
+- Rooms live in server memory. A sleep or a redeploy ends every open game.
+
 ## Playing with friends outside your network
 
 The game runs on your machine, so friends need a public address. Start the stack
