@@ -1,0 +1,32 @@
+[package]
+name = "thulla-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "thulla_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "thulla-server"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.7", features = ["ws"] }
+futures-util = "0.3"
+rand = { workspace = true }
+serde_json = { workspace = true }
+thulla-engine = { workspace = true }
+thulla-protocol = { workspace = true }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+serde = { workspace = true }
+tokio-tungstenite = "0.24"

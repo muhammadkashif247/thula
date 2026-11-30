@@ -1,0 +1,12 @@
+[package]
+name = "thulla-protocol"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+thulla-engine = { path = "../engine" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
