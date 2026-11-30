@@ -49,6 +49,8 @@ pub enum ErrorCode {
     IllegalCard,
     NotEnoughPlayers,
     BadRequest,
+    Kicked,
+    OtherTab,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

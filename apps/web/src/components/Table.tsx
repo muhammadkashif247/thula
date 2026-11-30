@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Card, PlayerView, RoomView } from '@thulla/shared-types';
 import { cardKey, isAboutToThulla, rankLabel, sameCard, suitSymbol } from '../lib/cards';
 import { sendMessage } from '../lib/socket';
@@ -43,6 +43,14 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
   const [selected, setSelected] = useState<Card | null>(null);
   const [soundId, setSoundId] = useState<string | null>(null);
 
+  // A selection made on my turn must not carry over to someone else's turn.
+  useEffect(() => {
+    if (!isMyTurn) {
+      setSelected(null);
+      setSoundId(null);
+    }
+  }, [isMyTurn]);
+
   const isLegal = (c: Card) => legal.some((l) => sameCard(l, c));
   const selectedValid = isMyTurn && selected && isLegal(selected) ? selected : null;
   const aboutToThulla = isAboutToThulla({
@@ -83,13 +91,21 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
         <span>Waste {room.wasteCount}</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 min-[400px]:grid-cols-3">
-        {opponents.map((p) => (
-          <OpponentSeat key={p.id} player={p} isTurn={room.turnPlayerId === p.id} />
-        ))}
-      </div>
+      {opponents.length > 5 ? (
+        <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1" data-testid="opponents-row">
+          {opponents.map((p) => (
+            <OpponentChip key={p.id} player={p} isTurn={room.turnPlayerId === p.id} />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2 min-[400px]:grid-cols-3">
+          {opponents.map((p) => (
+            <OpponentSeat key={p.id} player={p} isTurn={room.turnPlayerId === p.id} />
+          ))}
+        </div>
+      )}
 
-      <div className="relative flex min-h-[10rem] flex-1 flex-col items-center justify-center rounded-3xl bg-felt-900/70 p-3 ring-1 ring-white/5">
+      <div data-testid="trick-area" className="relative flex min-h-[10rem] flex-1 flex-col items-center justify-center rounded-3xl bg-felt-900/70 p-3 ring-1 ring-white/5">
         <span className="absolute left-3 top-2 text-xs text-emerald-200/70">{leadHint}</span>
         {room.trick.length === 0 ? (
           <p className="text-sm text-emerald-200/50">{room.isFirstTrick ? 'Opening trick' : 'Table is empty'}</p>
@@ -161,6 +177,23 @@ export default function Table({ room, hand, legal, thullaEvent }: Props) {
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+function OpponentChip({ player, isTurn }: { player: PlayerView; isTurn: boolean }) {
+  return (
+    <div
+      className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ring-1 ${
+        isTurn ? 'bg-amber-400/15 ring-amber-400' : 'bg-black/25 ring-white/10'
+      } ${player.out ? 'opacity-60' : ''}`}
+    >
+      <span
+        className={`h-2 w-2 shrink-0 rounded-full ${player.connected ? 'bg-emerald-400' : 'bg-slate-500'}`}
+        title={player.connected ? 'Connected' : 'Disconnected'}
+      />
+      <span className="max-w-[6rem] truncate font-semibold">{player.name}</span>
+      {player.out ? <Badge>Out</Badge> : <span className="text-emerald-100/80">{player.cardCount}</span>}
     </div>
   );
 }

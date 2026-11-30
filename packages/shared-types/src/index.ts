@@ -89,7 +89,9 @@ export type ErrorCode =
   | 'NOT_YOUR_TURN'
   | 'ILLEGAL_CARD'
   | 'NOT_ENOUGH_PLAYERS'
-  | 'BAD_REQUEST';
+  | 'BAD_REQUEST'
+  | 'KICKED'
+  | 'OTHER_TAB';
 
 export interface ErrorPayload {
   code: ErrorCode;

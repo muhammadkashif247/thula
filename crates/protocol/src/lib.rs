@@ -242,4 +242,20 @@ mod tests {
             json!({"code": "K7MQ2X"})
         );
     }
+
+    #[test]
+    fn kicked_and_other_tab_error_codes_serialize_as_spec() {
+        let kicked = ErrorPayload::new(ErrorCode::Kicked, "You were removed by the host");
+        assert_eq!(
+            serde_json::to_value(&kicked).unwrap(),
+            json!({"code": "KICKED", "message": "You were removed by the host"})
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::OtherTab).unwrap(),
+            json!("OTHER_TAB")
+        );
+        let parsed: ErrorPayload =
+            serde_json::from_value(json!({"code": "OTHER_TAB", "message": "x"})).unwrap();
+        assert_eq!(parsed.code, ErrorCode::OtherTab);
+    }
 }

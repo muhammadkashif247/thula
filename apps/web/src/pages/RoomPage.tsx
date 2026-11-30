@@ -52,6 +52,8 @@ export default function RoomPage() {
 
   const badName = !room && error?.code === 'BAD_NAME' ? error : null;
   const fatal = !room && error && PAGE_FATAL_CODES.has(error.code) ? error : null;
+  const kicked = error?.code === 'KICKED';
+  const otherTab = error?.code === 'OTHER_TAB';
 
   const shell = (children: React.ReactNode) => (
     <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 pb-6 pt-4">
@@ -107,6 +109,39 @@ export default function RoomPage() {
             setJoinAttempt((k) => k + 1);
           }}
         />
+      </div>,
+    );
+  }
+
+  if (kicked) {
+    return shell(
+      <div className={`${panel} mt-10 space-y-4 text-center`}>
+        <h1 className="text-xl font-bold">You were removed from the room</h1>
+        <p className="text-sm text-emerald-200/80">The host removed you from this table.</p>
+        <Link to="/" className="inline-block rounded-xl bg-amber-400 px-4 py-2.5 font-semibold text-felt-950">
+          Home
+        </Link>
+      </div>,
+    );
+  }
+
+  if (otherTab) {
+    return shell(
+      <div className={`${panel} mt-10 space-y-4 text-center`}>
+        <h1 className="text-xl font-bold">This game is open in another tab</h1>
+        <p className="text-sm text-emerald-200/80">Use this tab to continue playing here instead.</p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="inline-block rounded-xl bg-amber-400 px-4 py-2.5 font-semibold text-felt-950"
+        >
+          Use this tab
+        </button>
+        <div>
+          <Link to="/" className="text-sm underline decoration-dotted underline-offset-4">
+            Home
+          </Link>
+        </div>
       </div>,
     );
   }

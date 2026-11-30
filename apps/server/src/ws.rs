@@ -1,6 +1,6 @@
 //! WebSocket connection handling (`/ws`).
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     extract::{
@@ -21,6 +21,9 @@ use crate::{
     timers,
 };
 
+/// No inbound frame (the client pings every 20 s) for this long means the peer is gone.
+const READ_IDLE: Duration = Duration::from_secs(60);
+
 pub async fn ws_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| run_socket(socket, state))
 }
@@ -35,7 +38,7 @@ struct Joined {
 async fn run_socket(socket: WebSocket, state: AppState) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             let text = match serde_json::to_string(&msg) {
                 Ok(t) => t,
@@ -52,7 +55,19 @@ async fn run_socket(socket: WebSocket, state: AppState) {
 
     let conn_id = Uuid::new_v4();
     let mut joined: Option<Joined> = None;
-    while let Some(frame) = stream.next().await {
+    loop {
+        let frame = tokio::select! {
+            read = tokio::time::timeout(READ_IDLE, stream.next()) => match read {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(_) => {
+                    tracing::info!("socket idle, closing");
+                    break;
+                }
+            },
+            // The writer only ends when the socket is broken; stop reading too.
+            _ = &mut writer => break,
+        };
         let text = match frame {
             Ok(Message::Text(t)) => t,
             Ok(Message::Close(_)) | Err(_) => break,
@@ -106,6 +121,13 @@ async fn handle_message(
                 return;
             };
             let mut room = j.handle.lock().await;
+            if !room.is_active_conn(&j.guest_id, j.conn_id) {
+                send_error(
+                    tx,
+                    ErrorPayload::new(ErrorCode::OtherTab, "You joined from another tab"),
+                );
+                return;
+            }
             let result = match other {
                 ClientMessage::RoomSettings(p) => room.set_settings(&j.guest_id, p.settings),
                 ClientMessage::GameStart => {

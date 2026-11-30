@@ -188,6 +188,7 @@ impl Room {
             if let Some(n) = display {
                 p.name = n;
             }
+            self.recover_host();
             return Ok(());
         }
         if self.status == RoomStatus::Playing {
@@ -212,7 +213,26 @@ impl Room {
         if self.host_id.is_empty() {
             self.host_id = guest_id.to_string();
         }
+        self.recover_host();
         Ok(())
+    }
+
+    /// If the host role is stranded on a disconnected player, hand it to a connected one.
+    fn recover_host(&mut self) {
+        let host_offline = self
+            .players
+            .iter()
+            .any(|p| p.id == self.host_id && !p.connected);
+        if host_offline {
+            self.transfer_host();
+        }
+    }
+
+    /// True if `conn_id` is the live connection bound to this player (not a stale tab).
+    pub fn is_active_conn(&self, guest_id: &str, conn_id: Uuid) -> bool {
+        self.players
+            .iter()
+            .any(|p| p.id == guest_id && p.conn_id == Some(conn_id))
     }
 
     /// Marks the player disconnected if `conn_id` is still their live connection.
@@ -265,6 +285,12 @@ impl Room {
         let idx = self
             .index_of(target)
             .ok_or_else(|| ErrorPayload::new(ErrorCode::BadRequest, "no such player"))?;
+        if let Some(tx) = &self.players[idx].sender {
+            let _ = tx.send(ServerMessage::Error(ErrorPayload::new(
+                ErrorCode::Kicked,
+                "You were removed by the host",
+            )));
+        }
         self.players.remove(idx);
         Ok(())
     }
@@ -864,5 +890,51 @@ mod tests {
             assert_eq!(c.len(), 6);
             assert!(c.bytes().all(|b| CODE_ALPHABET.contains(&b)));
         }
+    }
+
+    #[test]
+    fn stranded_host_is_recovered_when_someone_rejoins() {
+        let mut room = new_room();
+        join_n(&mut room, 3);
+        room.mark_disconnected("g0", room.players[0].conn_id.unwrap());
+        assert_eq!(room.host_id(), "g0", "host is kept until the grace period");
+        // g1 comes back while the host is still away: the host role moves to g1.
+        join(&mut room, "g1", "P1").unwrap();
+        assert_eq!(room.host_id(), "g1");
+        // The original host returning does not take the role back.
+        join(&mut room, "g0", "P0").unwrap();
+        assert_eq!(room.host_id(), "g1");
+    }
+
+    #[test]
+    fn kick_notifies_the_kicked_player_before_removing_them() {
+        let mut room = new_room();
+        let _host = join(&mut room, "g0", "P0").unwrap();
+        let mut victim = join(&mut room, "g1", "P1").unwrap();
+        join(&mut room, "g2", "P2").unwrap();
+        room.kick("g0", "g1").unwrap();
+        assert!(!room.has_player("g1"));
+        match victim.try_recv() {
+            Ok(ServerMessage::Error(e)) => {
+                assert_eq!(e.code, ErrorCode::Kicked);
+                assert_eq!(e.message, "You were removed by the host");
+            }
+            other => panic!("expected KICKED, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_the_latest_connection_is_active() {
+        let mut room = new_room();
+        let old = Uuid::new_v4();
+        let new = Uuid::new_v4();
+        let (tx, _rx1) = mpsc::unbounded_channel();
+        room.join("g0", "P0", tx, old).unwrap();
+        assert!(room.is_active_conn("g0", old));
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        room.join("g0", "P0", tx, new).unwrap(); // second tab takes over
+        assert!(room.is_active_conn("g0", new));
+        assert!(!room.is_active_conn("g0", old));
+        assert!(!room.is_active_conn("nobody", new));
     }
 }

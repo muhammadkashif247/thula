@@ -8,9 +8,14 @@ export interface JoinParams {
   guestId: string;
 }
 
-/** Errors during the join handshake that mean "stop retrying". */
-const JOIN_FATAL: ReadonlySet<ErrorCode> = new Set(['ROOM_NOT_FOUND', 'ROOM_FULL', 'GAME_IN_PROGRESS', 'BAD_NAME']);
+/** Errors that mean "stop retrying" at any time. */
+const FATAL: ReadonlySet<ErrorCode> = new Set(['ROOM_NOT_FOUND', 'KICKED', 'OTHER_TAB']);
+/** Errors that mean "stop retrying" only during the join handshake. */
+const JOIN_FATAL: ReadonlySet<ErrorCode> = new Set(['ROOM_FULL', 'GAME_IN_PROGRESS', 'BAD_NAME']);
 const PING_MS = 20_000;
+/** No inbound traffic for this long means the connection is half-open (the server pongs every ping). */
+const SILENT_MS = 45_000;
+const WATCH_MS = 5_000;
 /** Reconnect backoff: 1s, 2s, then 5s forever. */
 const BACKOFF_MS = [1000, 2000, 5000];
 
@@ -31,25 +36,29 @@ export class ThullaSocket {
   private attempt = 0;
   private joined = false;
   private stopped = false;
+  private lastInbound = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly join: JoinParams) {}
+
+  private readonly onOnline = (): void => this.wake();
+  private readonly onVisibility = (): void => {
+    if (document.visibilityState === 'visible') this.wake();
+  };
 
   start(): void {
     this.stopped = false;
     current = this;
+    window.addEventListener('online', this.onOnline);
+    document.addEventListener('visibilitychange', this.onVisibility);
     this.connect();
   }
 
   close(): void {
-    this.stopped = true;
-    this.clearTimers();
-    const ws = this.ws;
-    this.ws = null;
-    ws?.close();
+    this.shutdown();
     if (current === this) current = null;
-    useStore.getState().setConn('closed');
   }
 
   send(msg: ClientMessage): boolean {
@@ -60,6 +69,8 @@ export class ThullaSocket {
   }
 
   private connect(): void {
+    // Nothing from the previous connection is trusted until the new room:state arrives.
+    this.joined = false;
     useStore.getState().setConn('connecting');
     const ws = new WebSocket(wsUrl());
     this.ws = ws;
@@ -67,14 +78,16 @@ export class ThullaSocket {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.attempt = 0;
+      this.lastInbound = Date.now();
+      useStore.setState({ room: null, hand: [], legal: [] });
       useStore.getState().setConn('open');
       this.send({ type: 'room:join', payload: { ...this.join } });
-      this.clearPing();
-      this.pingTimer = setInterval(() => this.send({ type: 'ping' }), PING_MS);
+      this.startHeartbeat();
     };
 
     ws.onmessage = (ev: MessageEvent<string>) => {
       if (this.ws !== ws) return;
+      this.lastInbound = Date.now();
       let msg: ServerMessage;
       try {
         msg = JSON.parse(ev.data) as ServerMessage;
@@ -86,47 +99,100 @@ export class ThullaSocket {
         playSound(msg.payload.soundId);
       }
       useStore.getState().applyServerMessage(msg);
-      if (msg.type === 'error' && !this.joined && JOIN_FATAL.has(msg.payload.code)) {
-        this.giveUp();
+      if (msg.type === 'error') {
+        const code = msg.payload.code;
+        if (FATAL.has(code) || (!this.joined && JOIN_FATAL.has(code))) this.giveUp();
       }
     };
 
     ws.onclose = () => {
       if (this.ws !== ws) return;
-      this.ws = null;
-      this.clearPing();
-      if (this.stopped) return;
-      useStore.getState().setConn('closed');
-      const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
-      this.attempt += 1;
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = null;
-        if (!this.stopped) this.connect();
-      }, delay);
+      this.drop(ws);
     };
   }
 
+  /** Forgets a dead socket and schedules a reconnect unless we are stopped. */
+  private drop(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    this.stopHeartbeat();
+    if (this.stopped) return;
+    useStore.getState().setConn('closed');
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer !== null) return;
+    const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
+    this.attempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.stopped) this.connect();
+    }, delay);
+  }
+
+  /** Reconnects now unless the current socket is already open. */
+  private reconnectNow(): void {
+    if (this.stopped || this.ws?.readyState === WebSocket.OPEN) return;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const stale = this.ws;
+    this.ws = null;
+    stale?.close();
+    this.connect();
+  }
+
+  /** Treats a socket that has been silent too long as dead and closes it. */
+  private watch(): void {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (Date.now() - this.lastInbound > SILENT_MS) {
+      this.drop(ws);
+      ws.close();
+    }
+  }
+
+  /** Called when the device comes back online or the tab becomes visible. */
+  private wake(): void {
+    this.watch();
+    this.reconnectNow();
+  }
+
   private giveUp(): void {
+    this.shutdown();
+  }
+
+  private shutdown(): void {
     this.stopped = true;
-    this.clearTimers();
+    window.removeEventListener('online', this.onOnline);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.stopHeartbeat();
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const ws = this.ws;
     this.ws = null;
     ws?.close();
     useStore.getState().setConn('closed');
   }
 
-  private clearPing(): void {
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.pingTimer = setInterval(() => this.send({ type: 'ping' }), PING_MS);
+    this.watchTimer = setInterval(() => this.watch(), WATCH_MS);
+  }
+
+  private stopHeartbeat(): void {
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
-  }
-
-  private clearTimers(): void {
-    this.clearPing();
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+    if (this.watchTimer !== null) {
+      clearInterval(this.watchTimer);
+      this.watchTimer = null;
     }
   }
 }

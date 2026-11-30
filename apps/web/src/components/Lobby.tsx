@@ -117,10 +117,10 @@ function SettingsForm({ settings, disabled }: { settings: Settings; disabled: bo
 
   return (
     <div className="space-y-3 text-sm">
-      <label className="flex items-center justify-between gap-3">
+      <label className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
         <span>Turn timer</span>
         <select
-          className={`${input} w-auto py-2`}
+          className={`${input} py-2 sm:w-auto`}
           disabled={disabled}
           value={settings.turnSeconds}
           onChange={(e) => update('turnSeconds', Number(e.target.value))}
@@ -132,10 +132,10 @@ function SettingsForm({ settings, disabled }: { settings: Settings; disabled: bo
           ))}
         </select>
       </label>
-      <label className="flex items-center justify-between gap-3">
+      <label className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
         <span>Points to lose</span>
         <select
-          className={`${input} w-auto py-2`}
+          className={`${input} py-2 sm:w-auto`}
           disabled={disabled}
           value={settings.targetPoints}
           onChange={(e) => update('targetPoints', Number(e.target.value))}
